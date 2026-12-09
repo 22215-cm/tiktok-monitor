@@ -31,10 +31,9 @@ jobs:
           python -m playwright install chromium
           python -m playwright install-deps chromium
 
-      - name: Restore tiktok_state.json and config.json from Secrets (with repo fallback)
+      - name: Restore tiktok_state.json from Secret (and use repo config.json)
         env:
           SECRET_TIKTOK_STATE: ${{ secrets.TIKTOK_STATE_JSON }}
-          SECRET_CONFIG_JSON: ${{ secrets.CONFIG_JSON }}
         run: |
           if [ -n "$SECRET_TIKTOK_STATE" ]; then
             printf '%s' "$SECRET_TIKTOK_STATE" > tiktok_state.json
@@ -45,13 +44,10 @@ jobs:
             echo "WARNING: No tiktok_state.json found in Secrets or repository."
           fi
 
-          if [ -n "$SECRET_CONFIG_JSON" ]; then
-            printf '%s' "$SECRET_CONFIG_JSON" > config.json
-            echo "Restored config.json from GitHub Secret."
-          elif [ -f config.json ]; then
-            echo "Using repository config.json fallback."
+          if [ -f config.json ]; then
+            echo "Using repository config.json."
           else
-            echo "ERROR: No config.json found in Secrets or repository."
+            echo "ERROR: No config.json found in repository."
             exit 1
           fi
 
