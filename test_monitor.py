@@ -1,18 +1,11 @@
-"""Unit tests for monitor.pyw helper logic."""
+"""Unit tests for monitor.py helper logic."""
 
 from __future__ import annotations
 
-import importlib.util
-import sys
 from pathlib import Path
 from unittest import mock
 
-MONITOR_PATH = Path(__file__).resolve().parent / "monitor.pyw"
-SPEC = importlib.util.spec_from_file_location("monitor", MONITOR_PATH)
-assert SPEC and SPEC.loader
-monitor = importlib.util.module_from_spec(SPEC)
-sys.modules["monitor"] = monitor
-SPEC.loader.exec_module(monitor)
+import monitor
 
 
 def test_normalize_username() -> None:

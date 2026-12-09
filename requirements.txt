@@ -1,2 +1,3 @@
-yt-dlp
-playwright
+yt-dlp==2026.12.06
+playwright==1.65.3
+pytest==8.3.5

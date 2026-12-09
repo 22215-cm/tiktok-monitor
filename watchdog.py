@@ -1,4 +1,4 @@
-"""10-second health supervisor for monitor.pyw, proxy_manager.py, and Edge CDP."""
+"""10-second health supervisor for monitor.py, proxy_manager.py, and Edge CDP."""
 
 from __future__ import annotations
 
@@ -57,11 +57,11 @@ def is_cdp_healthy(cdp_url: str = "http://127.0.0.1:9222", timeout: float = 3.0)
 
 
 def is_monitor_running() -> bool:
-    """Return True if a Python process executing monitor.pyw is currently running."""
+    """Return True if a Python process executing monitor.py is currently running."""
     if os.name == "nt":
         ps_cmd = (
             "Get-CimInstance Win32_Process | "
-            "Where-Object { ($_.Name -match '^python(w)?\\.exe$') -and ($_.CommandLine -like '*monitor.pyw*') } | "
+            "Where-Object { ($_.Name -match '^python(w)?\\.exe$') -and ($_.CommandLine -like '*monitor.py*') } | "
             "Select-Object -ExpandProperty ProcessId"
         )
         try:
@@ -78,7 +78,7 @@ def is_monitor_running() -> bool:
 
     try:
         proc = subprocess.run(
-            ["pgrep", "-f", "monitor.pyw"],
+            ["pgrep", "-f", "monitor.py"],
             capture_output=True,
             text=True,
             timeout=5,
@@ -101,8 +101,8 @@ def _resolve_python_exe(base_dir: Path, *, windowless: bool = False) -> str:
 
 
 def restart_monitor(base_dir: Path = BASE_DIR) -> bool:
-    """Start monitor.pyw detached in the background."""
-    script_path = base_dir / "monitor.pyw"
+    """Start monitor.py detached in the background."""
+    script_path = base_dir / "monitor.py"
     if not script_path.is_file():
         return False
     python_exe = _resolve_python_exe(base_dir, windowless=True)
@@ -215,7 +215,7 @@ def _load_config_safe(config_path: Path) -> dict[str, Any]:
 
 
 class Watchdog:
-    """Supervises monitor.pyw, local proxy forwarder 18080, and Edge CDP 9222."""
+    """Supervises monitor.py, local proxy forwarder 18080, and Edge CDP 9222."""
 
     def __init__(
         self,
@@ -257,12 +257,12 @@ class Watchdog:
 
         monitor_ok = is_monitor_running()
         if not monitor_ok:
-            self.logger.warning("monitor.pyw is not running; attempting restart.")
+            self.logger.warning("monitor.py is not running; attempting restart.")
             if restart_monitor(self.base_dir):
                 restarted.append("monitor")
-                self.logger.info("Restarted monitor.pyw.")
+                self.logger.info("Restarted monitor.py.")
             else:
-                self.logger.error("Failed to restart monitor.pyw.")
+                self.logger.error("Failed to restart monitor.py.")
 
         proxy_ok = is_port_open("127.0.0.1", proxy_port)
         if not proxy_ok:

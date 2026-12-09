@@ -34,19 +34,7 @@ import watchdog
 BASE_DIR = Path(__file__).resolve().parent
 
 
-def _load_monitor_module():
-    if "monitor" in sys.modules:
-        return sys.modules["monitor"]
-    monitor_path = BASE_DIR / "monitor.pyw"
-    spec = importlib.util.spec_from_file_location("monitor", monitor_path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["monitor"] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-monitor = _load_monitor_module()
+import monitor
 
 
 class TestConfigAndStateCompatibility(unittest.TestCase):
@@ -398,7 +386,7 @@ class TestWatchdog(unittest.TestCase):
                 for h in wd.logger.handlers:
                     h.flush()
                 log_text = log_path.read_text(encoding="utf-8")
-                self.assertIn("monitor.pyw is not running", log_text)
+                self.assertIn("monitor.py is not running", log_text)
                 self.assertIn("Proxy forwarder port 18080 is closed", log_text)
                 self.assertIn("Edge CDP on port 9222 is unhealthy", log_text)
 
@@ -447,14 +435,14 @@ class TestWatchdog(unittest.TestCase):
         if os.name == "nt":
             cmd_arg = m_run.call_args.args[0][-1]
             self.assertIn("$_.Name -match '^python(w)?\\.exe$'", cmd_arg)
-            self.assertIn("$_.CommandLine -like '*monitor.pyw*'", cmd_arg)
-            # Verify against PowerShell directly that a powershell.exe command mentioning monitor.pyw does not match
+            self.assertIn("$_.CommandLine -like '*monitor.py*'", cmd_arg)
+            # Verify against PowerShell directly that a powershell.exe command mentioning monitor.py does not match
             ps_verify = (
                 "$items = @("
-                "  [pscustomobject]@{Name='powershell.exe'; CommandLine='powershell.exe -Command \"# monitor.pyw\"'; ProcessId=101},"
-                "  [pscustomobject]@{Name='pwsh.exe'; CommandLine='pwsh.exe monitor.pyw'; ProcessId=102}"
+                "  [pscustomobject]@{Name='powershell.exe'; CommandLine='powershell.exe -Command \"# monitor.py\"'; ProcessId=101},"
+                "  [pscustomobject]@{Name='pwsh.exe'; CommandLine='pwsh.exe monitor.py'; ProcessId=102}"
                 ");"
-                "$matched = $items | Where-Object { ($_.Name -match '^python(w)?\\.exe$') -and ($_.CommandLine -like '*monitor.pyw*') };"
+                "$matched = $items | Where-Object { ($_.Name -match '^python(w)?\\.exe$') -and ($_.CommandLine -like '*monitor.py*') };"
                 "Write-Output ($matched | Measure-Object).Count"
             )
             res = subprocess.run(
@@ -1081,11 +1069,9 @@ class TestUiAutofill(unittest.TestCase):
 
 
 class TestMonitorIntegration(unittest.TestCase):
-    def test_monitor_py_and_pyw_synced(self) -> None:
-        self.assertEqual(
-            (BASE_DIR / "monitor.pyw").read_bytes(),
-            (BASE_DIR / "monitor.py").read_bytes(),
-        )
+    def test_monitor_py_exists(self) -> None:
+        self.assertTrue((BASE_DIR / "monitor.py").is_file())
+        self.assertFalse((BASE_DIR / "monitor.pyw").exists())
 
     def test_multi_target_polling_seen_ids_hook_argv_and_cdp_interval(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1489,7 +1475,7 @@ class TestCli(unittest.TestCase):
                 encoding="utf-8",
             )
             (tmp_dir / "ui_autofill_test.py").write_text("pass\n", encoding="utf-8")
-            (tmp_dir / "monitor.pyw").write_text("pass\n", encoding="utf-8")
+            (tmp_dir / "monitor.py").write_text("pass\n", encoding="utf-8")
             (tmp_dir / "watchdog.py").write_text("pass\n", encoding="utf-8")
             (tmp_dir / "dashboard.py").write_text("pass\n", encoding="utf-8")
             (tmp_dir / "proxy_manager.py").write_text("pass\n", encoding="utf-8")
@@ -1583,7 +1569,7 @@ class TestCli(unittest.TestCase):
                 rc7 = cli.run_menu_action("7", base_dir=tmp_dir, config_path=cfg_path, output_fn=lambda _: None)
             self.assertEqual(rc7, 0)
             self.assertEqual(stop_order[0], "python:watchdog.py")
-            self.assertIn("python:monitor.pyw", stop_order)
+            self.assertIn("python:monitor.py", stop_order)
             self.assertIn("python:proxy_manager.py", stop_order)
             self.assertIn("python:dashboard.py", stop_order)
             self.assertIn("msedge:--remote-debugging-port=9222", stop_order)

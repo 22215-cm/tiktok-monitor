@@ -380,14 +380,14 @@ def run_menu_action(
         return 0
 
     if sel == "1":
-        mon_ok = is_script_running("monitor.pyw")
+        mon_ok = is_script_running("monitor.py")
         wd_ok = is_script_running("watchdog.py")
         proxy_ok = is_port_open("127.0.0.1", proxy_port)
         cdp_ok = is_port_open("127.0.0.1", cdp_port)
         dash_ok = is_port_open("127.0.0.1", dash_port)
         sess = check_session_status(base_dir)
         output_fn("=== Статус служб tiktok_monitor ===")
-        output_fn(f"1. Монитор (monitor.pyw): {'РАБОТАЕТ' if mon_ok else 'ОСТАНОВЛЕН'}")
+        output_fn(f"1. Монитор (monitor.py): {'РАБОТАЕТ' if mon_ok else 'ОСТАНОВЛЕН'}")
         output_fn(f"2. Прокси ({proxy_port}):      {'ОТКРЫТ' if proxy_ok else 'ЗАКРЫТ'}")
         output_fn(f"3. Edge CDP ({cdp_port}):    {'ОТКРЫТ' if cdp_ok else 'ЗАКРЫТ'}")
         output_fn(f"4. Сессия TikTok:         {'АКТИВНА' if sess['authenticated'] else 'НЕТ СЕССИИ'} ({sess['detail']})")
@@ -479,22 +479,22 @@ def run_menu_action(
         py_win = _resolve_python(base_dir, windowless=True)
         py_con = _resolve_python(base_dir, windowless=False)
 
-        if (base_dir / "monitor.pyw").is_file() and not is_script_running("monitor.pyw"):
-            _spawn_detached([py_win, str(base_dir / "monitor.pyw")], base_dir, no_window=True)
+        if (base_dir / "monitor.py").is_file() and not is_script_running("monitor.py"):
+            _spawn_detached([py_win, str(base_dir / "monitor.py")], base_dir, no_window=True)
         if (base_dir / "watchdog.py").is_file() and not is_script_running("watchdog.py"):
             _spawn_detached([py_win, str(base_dir / "watchdog.py")], base_dir, no_window=True)
         if (base_dir / "dashboard.py").is_file() and not is_port_open("127.0.0.1", dash_port):
             _spawn_detached([py_con, str(base_dir / "dashboard.py")], base_dir, no_window=True)
 
         output_fn(
-            f"Фоновые службы запущены (прокси {proxy_port}, Edge CDP {cdp_port}, monitor.pyw, watchdog.py, дашборд http://127.0.0.1:{dash_port})."
+            f"Фоновые службы запущены (прокси {proxy_port}, Edge CDP {cdp_port}, monitor.py, watchdog.py, дашборд http://127.0.0.1:{dash_port})."
         )
         return 0
 
     if sel == "7":
         # Stop watchdog FIRST so it cannot respawn stopped services.
         wd_cnt = stop_processes_by_marker("python", "watchdog.py")
-        mon_cnt = stop_processes_by_marker("python", "monitor.pyw")
+        mon_cnt = stop_processes_by_marker("python", "monitor.py")
         px_cnt = stop_processes_by_marker("python", "proxy_manager.py")
         px_legacy_cnt = stop_processes_by_marker("python", "--proxy-daemon")
         dash_cnt = stop_processes_by_marker("python", "dashboard.py")

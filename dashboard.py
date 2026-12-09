@@ -96,7 +96,7 @@ def clear_status_cache() -> None:
         _MONITOR_PROBE_CACHE.clear()
 
 
-def _probe_monitor_process(script_marker: str = "monitor.pyw") -> bool:
+def _probe_monitor_process(script_marker: str = "monitor.py") -> bool:
     if os.name != "nt":
         return False
     ps_cmd = (
@@ -119,9 +119,9 @@ def _probe_monitor_process(script_marker: str = "monitor.pyw") -> bool:
 
 
 def is_monitor_running(
-    script_marker: str = "monitor.pyw", *, use_cache: bool = True
+    script_marker: str = "monitor.py", *, use_cache: bool = True
 ) -> bool:
-    """Check whether monitor.pyw is running via exact marker with singleflight+TTL cache."""
+    """Check whether monitor.py is running via exact marker with singleflight+TTL cache."""
     if os.name != "nt":
         return False
     if not use_cache:
@@ -250,7 +250,7 @@ def collect_status(
     primary_target = targets[0]["username"] if targets else ""
 
     return {
-        "monitor_running": is_monitor_running("monitor.pyw"),
+        "monitor_running": is_monitor_running("monitor.py"),
         "cdp_port": cdp_port,
         "cdp_port_open": is_port_open("127.0.0.1", cdp_port),
         "proxy_port": proxy_port,
@@ -542,7 +542,7 @@ def render_dashboard_html(status: dict[str, Any]) -> str:
 
     <div class="grid">
       <div class="card">
-        <div class="label">Процесс monitor.pyw</div>
+        <div class="label">Процесс monitor.py</div>
         <div class="val" id="st-monitor">{_badge(monitor_ok, "Запущен", "Остановлен")}</div>
       </div>
       <div class="card">
