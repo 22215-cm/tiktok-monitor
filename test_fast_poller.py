@@ -423,6 +423,29 @@ class TestFastPoller(unittest.TestCase):
         self.assertEqual([v["id"] for v in res], ["8001"])
         fallback.assert_not_called()
 
+    def test_residential_proxy_and_route_blocking_helpers(self) -> None:
+        self.assertIsNone(fast_poller._parse_playwright_proxy(""))
+        self.assertEqual(
+            fast_poller._parse_playwright_proxy("http://user:pass@5.6.7.8:9000"),
+            {"server": "http://5.6.7.8:9000", "username": "user", "password": "pass"},
+        )
+        pg = mock.MagicMock()
+        handlers: list = []
+        pg.route.side_effect = lambda pattern, fn: handlers.append(fn)
+        fast_poller._attach_poller_route_blocking(pg)
+        fast_poller._attach_poller_route_blocking(pg)
+        pg.route.assert_called_once()
+        handler = handlers[0]
+        for rtype, should_abort in (("media", True), ("image", True), ("font", True), ("document", False), ("xhr", False), ("script", False)):
+            r = mock.MagicMock()
+            req = mock.MagicMock()
+            req.resource_type = rtype
+            handler(r, req)
+            if should_abort:
+                r.abort.assert_called_once()
+            else:
+                r.continue_.assert_called_once()
+
     def test_falls_back_to_ytdlp_when_cdp_unreachable(self) -> None:
         expected = [{"id": "999", "url": "https://www.tiktok.com/@u/video/999"}]
         fallback = mock.MagicMock(return_value=expected)

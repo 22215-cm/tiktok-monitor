@@ -930,15 +930,37 @@ class TestUiAutofill(unittest.TestCase):
             )
 
         self.assertIs(page, new_page)
-        # 1. Verify open_or_get_page navigates via profile SPA without page.route and enforces max_tabs=2
+        # 1. Verify open_or_get_page attaches route blocking before profile SPA navigation and enforces max_tabs=2
         self.assertEqual(
             events,
-            ["goto:https://www.tiktok.com/@u"],
+            ["route:**/*", "goto:https://www.tiktok.com/@u"],
         )
         # Tab limit enforced (3 pages -> 1 old page closed)
         old_page_1.close.assert_called_once()
         new_page.close.assert_not_called()
-        new_page.route.assert_not_called()
+
+        # Verify route handler aborts media/image/font/.mp4 and continues document/xhr/script
+        handler = route_handlers[0]
+        for rtype, url, should_abort in (
+            ("media", "https://v16.tiktokcdn.com/video.mp4", True),
+            ("image", "https://p16.tiktokcdn.com/thumb.jpg", True),
+            ("font", "https://sf16.tiktokcdn.com/font.woff2", True),
+            ("other", "https://v16.tiktokcdn.com/stream.m3u8?token=1", True),
+            ("document", "https://www.tiktok.com/@u/video/123", False),
+            ("xhr", "https://www.tiktok.com/api/comment/publish/", False),
+            ("script", "https://sf16.tiktokcdn.com/app.js", False),
+        ):
+            r = mock.MagicMock()
+            req = mock.MagicMock()
+            req.resource_type = rtype
+            req.url = url
+            handler(r, req)
+            if should_abort:
+                r.abort.assert_called_once()
+                r.continue_.assert_not_called()
+            else:
+                r.continue_.assert_called_once()
+                r.abort.assert_not_called()
 
         # 2. Verify all 3 fallback selectors work
         for active_sel in ui_autofill_test.COMMENT_INPUT_SELECTORS:
@@ -1004,10 +1026,10 @@ class TestUiAutofill(unittest.TestCase):
 
             page.locator.side_effect = _page_locator
 
-            # Non-JSON 200 response should still succeed cleanly
+            # Valid 200 response with status_code=0 and comment.cid -> SUCCESS
             resp_obj = mock.MagicMock()
             resp_obj.status = 200
-            resp_obj.json.side_effect = ValueError("empty body")
+            resp_obj.json.return_value = {"status_code": 0, "comment": {"cid": "77123456789"}}
             expect_cm = mock.MagicMock()
             expect_cm.__enter__.return_value = mock.MagicMock(value=resp_obj)
             expect_cm.__exit__.return_value = False
@@ -1053,6 +1075,13 @@ class TestUiAutofill(unittest.TestCase):
                 self.assertTrue(ok)
                 self.assertIn("SUCCESS: Autofill test completed", hook_log.read_text(encoding="utf-8"))
 
+                # HTTP 200 without comment.cid -> SHADOW_FILTERED (returns False)
+                resp_obj.json.return_value = {"status_code": 0, "comment": {}}
+                self.assertFalse(
+                    ui_autofill_test.run_autofill_test("https://www.tiktok.com/@u/video/999")
+                )
+                self.assertIn("SHADOW_FILTERED:", hook_log.read_text(encoding="utf-8"))
+
                 # HTTP 500 publish failure -> returns False and logs ERROR
                 resp_obj.status = 500
                 self.assertFalse(
@@ -1066,6 +1095,24 @@ class TestUiAutofill(unittest.TestCase):
                     ui_autofill_test.run_autofill_test("https://www.tiktok.com/@u/video/999")
                 )
                 self.assertIn("ERROR: CDP down", hook_log.read_text(encoding="utf-8"))
+
+    def test_residential_proxy_parsing_and_tg_shadow_filtered_status(self) -> None:
+        self.assertIsNone(ui_autofill_test._parse_playwright_proxy(""))
+        self.assertEqual(
+            ui_autofill_test._parse_playwright_proxy("http://u1:p1@1.2.3.4:8080"),
+            {"server": "http://1.2.3.4:8080", "username": "u1", "password": "p1"},
+        )
+        self.assertEqual(
+            ui_autofill_test._parse_playwright_proxy("1.2.3.4:3128"),
+            {"server": "http://1.2.3.4:3128"},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            hlog = Path(tmp) / "hook.log"
+            hlog.write_text(
+                "[2026-12-09 22:00:00] [UI_AUTOFILL_TEST] SHADOW_FILTERED: no cid\n",
+                encoding="utf-8",
+            )
+            self.assertIn("SHADOW_FILTERED:", tg_notifier.read_latest_hook_result(hlog))
 
 
 class TestMonitorIntegration(unittest.TestCase):

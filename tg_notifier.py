@@ -117,10 +117,10 @@ def read_latest_hook_result(
             search_slice = non_empty[last_idx:]
 
     for line in reversed(search_slice):
-        if "SUCCESS:" in line or "ERROR:" in line or "CRITICAL:" in line:
+        if "SUCCESS:" in line or "SHADOW_FILTERED:" in line or "ERROR:" in line or "CRITICAL:" in line:
             return line
     for line in reversed(non_empty):
-        if "SUCCESS:" in line or "ERROR:" in line or "CRITICAL:" in line:
+        if "SUCCESS:" in line or "SHADOW_FILTERED:" in line or "ERROR:" in line or "CRITICAL:" in line:
             return line
     return non_empty[-1]
 

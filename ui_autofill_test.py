@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -48,7 +49,7 @@ COMMENT_INPUT_SELECTORS: tuple[str, ...] = (
     "div.public-DraftEditor-content",
     '[contenteditable="true"]',
 )
-BLOCKED_RESOURCE_TYPES: frozenset[str] = frozenset({"media", "font"})
+BLOCKED_RESOURCE_TYPES: frozenset[str] = frozenset({"media", "image", "font"})
 BLOCKED_URL_EXTENSIONS: tuple[str, ...] = (
     ".mp4",
     ".m3u8",
@@ -164,6 +165,51 @@ def ensure_proxy_forwarder(config: dict) -> bool:
         )
     log_msg(f"Started detached local proxy forwarder on {LOCAL_PROXY_HOST}:{proxy_port}")
     return True
+
+
+STEALTH_INIT_SCRIPT = """
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+window.chrome = window.chrome || { runtime: {} };
+Object.defineProperty(navigator, 'languages', { get: () => ['ru-RU', 'ru', 'en-US', 'en'] });
+Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+"""
+
+
+def _parse_playwright_proxy(proxy_url: str | None = None) -> dict[str, str] | None:
+    """Parse RESIDENTIAL_PROXY URL into Playwright proxy dict, or None if unset."""
+    raw = str(
+        proxy_url if proxy_url is not None else os.environ.get("RESIDENTIAL_PROXY", "")
+    ).strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    parsed = urllib.parse.urlsplit(raw)
+    if not parsed.hostname:
+        return None
+    server = f"{parsed.scheme or 'http'}://{parsed.hostname}"
+    if parsed.port:
+        server += f":{parsed.port}"
+    cfg: dict[str, str] = {"server": server}
+    if parsed.username is not None:
+        cfg["username"] = urllib.parse.unquote(parsed.username)
+    if parsed.password is not None:
+        cfg["password"] = urllib.parse.unquote(parsed.password)
+    return cfg
+
+
+def _apply_stealth_context(context: Any) -> None:
+    """Apply anti-detection init script (and playwright-stealth if installed) to context."""
+    try:
+        import playwright_stealth  # type: ignore[import-not-found]
+        if hasattr(playwright_stealth, "stealth_sync"):
+            playwright_stealth.stealth_sync(context)
+    except Exception:
+        pass
+    try:
+        context.add_init_script(STEALTH_INIT_SCRIPT)
+    except Exception:
+        pass
 
 
 def _load_storage_state_arg() -> dict | str | None:
@@ -285,8 +331,28 @@ def _should_block_request(request: Any) -> bool:
 
 
 def setup_route_blocking(page: Page) -> None:
-    """No-op: CDP Fetch.enable / page.route is disabled to avoid breaking TikTok WAF headers."""
-    return None
+    """Register Playwright route blocking for heavy media/images/fonts while allowing DOM/XHR/scripts."""
+    try:
+        if page in _ROUTED_PAGES:
+            return
+    except TypeError:
+        pass
+
+    def _handle_route(route: Any, request: Any | None = None) -> None:
+        req = request if request is not None else getattr(route, "request", None)
+        try:
+            if req is not None and _should_block_request(req):
+                route.abort()
+            else:
+                route.continue_()
+        except Exception:
+            pass
+
+    page.route("**/*", _handle_route)
+    try:
+        _ROUTED_PAGES.add(page)
+    except TypeError:
+        pass
 
 
 def enforce_tab_limit(browser: Browser, keep_page: Page, max_tabs: int = 2) -> int:
@@ -497,6 +563,7 @@ def open_or_get_page(browser: Browser, target_url: str) -> Page:
     page = find_target_page(browser, target_url)
     if page is not None:
         log_msg(f"Found already-open tab: {page.url}")
+        setup_route_blocking(page)
         enforce_tab_limit(browser, page, max_tabs=2)
         return page
 
@@ -504,6 +571,7 @@ def open_or_get_page(browser: Browser, target_url: str) -> Page:
     if username:
         profile_page = find_profile_page(browser, username)
         if profile_page is not None:
+            setup_route_blocking(profile_page)
             try:
                 if _open_via_profile_spa(profile_page, target_url, already_on_profile=True):
                     enforce_tab_limit(browser, profile_page, max_tabs=2)
@@ -514,6 +582,7 @@ def open_or_get_page(browser: Browser, target_url: str) -> Page:
     context = browser.contexts[0] if browser.contexts else browser.new_context()
     blank_pages = [pg for pg in context.pages if pg.url in ("about:blank", "")]
     page = blank_pages[0] if blank_pages else context.new_page()
+    setup_route_blocking(page)
     log_msg(f"Tab not open yet; opening {target_url}")
 
     opened_via_spa = False
@@ -600,13 +669,21 @@ def run_autofill_test(target_url: str) -> bool:
 
         with sync_playwright() as p:
             if os.name != "nt":
-                browser = p.chromium.launch(headless=True)
+                launch_kwargs: dict[str, Any] = {
+                    "headless": False,
+                    "args": ["--disable-blink-features=AutomationControlled"],
+                }
+                proxy_cfg = _parse_playwright_proxy()
+                if proxy_cfg is not None:
+                    launch_kwargs["proxy"] = proxy_cfg
+                browser = p.chromium.launch(**launch_kwargs)
                 storage_state = _load_storage_state_arg()
                 if storage_state is not None:
-                    browser.new_context(storage_state=storage_state)
+                    ctx = browser.new_context(storage_state=storage_state)
                 else:
-                    browser.new_context()
-                log_msg("Launched headless Chromium for Linux/GitHub Actions.")
+                    ctx = browser.new_context()
+                _apply_stealth_context(ctx)
+                log_msg("Launched Chromium (headless=False + stealth) for Linux/GitHub Actions.")
             else:
                 browser = p.chromium.connect_over_cdp(cdp_url)
 
@@ -640,8 +717,11 @@ def run_autofill_test(target_url: str) -> bool:
             _robust_click(comment_input, "поле ввода комментария")
             log_msg("Focused comment input")
 
-            page.keyboard.insert_text(test_text)
-            log_msg("Inserted test text via keyboard.insert_text")
+            type_delay = random.randint(40, 120)
+            page.keyboard.type(test_text, delay=type_delay)
+            log_msg(f"Typed test text with delay={type_delay}ms")
+
+            time.sleep(random.uniform(0.8, 1.8))
 
             post_button = page.locator('[data-e2e="comment-post"]').first
             post_button.wait_for(state="visible", timeout=5000)
@@ -669,14 +749,23 @@ def run_autofill_test(target_url: str) -> bool:
                 payload = resp.json()
             except Exception:
                 payload = None
-            if (
-                isinstance(payload, dict)
-                and "status_code" in payload
-                and payload.get("status_code") != 0
-            ):
+            comment_obj = payload.get("comment") if isinstance(payload, dict) else None
+            comment_cid = (
+                str(comment_obj.get("cid") or "").strip()
+                if isinstance(comment_obj, dict)
+                else ""
+            )
+            api_status_code = payload.get("status_code") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict) or api_status_code != 0 or not comment_cid:
                 _save_error_screenshot(page)
+                status_msg = (
+                    str(payload.get("status_msg", "")).strip()
+                    if isinstance(payload, dict)
+                    else "non_json_response"
+                )
                 log_msg(
-                    f"ERROR: Comment publish failed with API status_code={payload.get('status_code')}"
+                    f"SHADOW_FILTERED: Comment publish returned HTTP 200 without valid comment.cid "
+                    f"(status_code={api_status_code}, msg={status_msg})"
                 )
                 return False
 

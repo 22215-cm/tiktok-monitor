@@ -27,8 +27,9 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: Install Python dependencies and Playwright Chromium
+      - name: Install Python dependencies, xvfb, and Playwright Chromium
         run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           python -m playwright install chromium
@@ -64,8 +65,9 @@ jobs:
         env:
           MONITOR_MAX_RUNTIME_SECONDS: "19800"
           PYTHONUNBUFFERED: "1"
+          RESIDENTIAL_PROXY: ${{ secrets.RESIDENTIAL_PROXY }}
         run: |
-          timeout 19860s python monitor.py || [ $? -eq 124 ]
+          timeout 19860s xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python monitor.py || [ $? -eq 124 ]
 
       - name: Save state.json to cache
         if: always()

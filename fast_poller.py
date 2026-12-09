@@ -8,6 +8,7 @@ import os
 import re
 import urllib.parse
 import urllib.request
+import weakref
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,8 +17,80 @@ from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_CDP_URL = "http://127.0.0.1:9222"
+BLOCKED_RESOURCE_TYPES: frozenset[str] = frozenset({"media", "image", "font"})
+_ROUTED_POLLER_PAGES: weakref.WeakSet[Any] = weakref.WeakSet()
+
+STEALTH_INIT_SCRIPT = """
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+window.chrome = window.chrome || { runtime: {} };
+Object.defineProperty(navigator, 'languages', { get: () => ['ru-RU', 'ru', 'en-US', 'en'] });
+Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+"""
 
 logger = logging.getLogger("tiktok_monitor.fast_poller")
+
+
+def _parse_playwright_proxy(proxy_url: str | None = None) -> dict[str, str] | None:
+    """Parse RESIDENTIAL_PROXY URL into Playwright proxy dict, or None if unset."""
+    raw = str(
+        proxy_url if proxy_url is not None else os.environ.get("RESIDENTIAL_PROXY", "")
+    ).strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    parsed = urllib.parse.urlsplit(raw)
+    if not parsed.hostname:
+        return None
+    server = f"{parsed.scheme or 'http'}://{parsed.hostname}"
+    if parsed.port:
+        server += f":{parsed.port}"
+    cfg: dict[str, str] = {"server": server}
+    if parsed.username is not None:
+        cfg["username"] = urllib.parse.unquote(parsed.username)
+    if parsed.password is not None:
+        cfg["password"] = urllib.parse.unquote(parsed.password)
+    return cfg
+
+
+def _apply_stealth_context(context: Any) -> None:
+    """Apply anti-detection init script (and playwright-stealth if installed) to context."""
+    try:
+        import playwright_stealth  # type: ignore[import-not-found]
+        if hasattr(playwright_stealth, "stealth_sync"):
+            playwright_stealth.stealth_sync(context)
+    except Exception:
+        pass
+    try:
+        context.add_init_script(STEALTH_INIT_SCRIPT)
+    except Exception:
+        pass
+
+
+def _attach_poller_route_blocking(page: Any) -> None:
+    """Block heavy media/image/font requests on poller tabs while allowing DOM/XHR/scripts."""
+    try:
+        if page in _ROUTED_POLLER_PAGES:
+            return
+    except TypeError:
+        pass
+
+    def _handle_route(route: Any, request: Any | None = None) -> None:
+        req = request if request is not None else getattr(route, "request", None)
+        res_type = str(getattr(req, "resource_type", "") or "").strip().lower()
+        try:
+            if res_type in BLOCKED_RESOURCE_TYPES:
+                route.abort()
+            else:
+                route.continue_()
+        except Exception:
+            pass
+
+    try:
+        page.route("**/*", _handle_route)
+        _ROUTED_POLLER_PAGES.add(page)
+    except Exception:
+        pass
 
 
 def _load_linux_storage_state() -> dict | str | None:
@@ -332,12 +405,20 @@ class FastPoller:
         if self._browser is None:
             self._pw = sync_playwright().start()
             if os.name != "nt" and not is_cdp_available(self.cdp_url, timeout=0.5):
-                self._browser = self._pw.chromium.launch(headless=True)
+                launch_kwargs: dict[str, Any] = {
+                    "headless": False,
+                    "args": ["--disable-blink-features=AutomationControlled"],
+                }
+                proxy_cfg = _parse_playwright_proxy()
+                if proxy_cfg is not None:
+                    launch_kwargs["proxy"] = proxy_cfg
+                self._browser = self._pw.chromium.launch(**launch_kwargs)
                 storage_state = _load_linux_storage_state()
                 if storage_state is not None:
-                    self._browser.new_context(storage_state=storage_state)
+                    ctx = self._browser.new_context(storage_state=storage_state)
                 else:
-                    self._browser.new_context()
+                    ctx = self._browser.new_context()
+                _apply_stealth_context(ctx)
             else:
                 self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url)
 
@@ -419,6 +500,7 @@ class FastPoller:
         profile_url = f"https://www.tiktok.com/@{clean_user}"
         timeout_ms = max(1000, int(self.timeout_sec * 1000))
         page = self._ensure_poller_page(clean_user)
+        _attach_poller_route_blocking(page)
 
         # 1. Navigate/refresh the profile page first and wait for post cards to render
         target_profile_prefix = f"/@{clean_user}".lower()
@@ -436,7 +518,7 @@ class FastPoller:
 
         if hasattr(page, "wait_for_selector"):
             try:
-                page.wait_for_selector('[data-e2e="user-post-item"] a', timeout=6000)
+                page.wait_for_selector('[data-e2e="user-post-item"] a', timeout=4000)
             except Exception:
                 pass
 
