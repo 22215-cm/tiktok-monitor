@@ -721,22 +721,68 @@ def run_autofill_test(target_url: str) -> bool:
             page.keyboard.type(test_text, delay=type_delay)
             log_msg(f"Typed test text with delay={type_delay}ms")
 
+            # Убедиться, что текст реально попал в DOM после ввода
+            try:
+                dom_text = (comment_input.text_content(timeout=2000) or "").strip()
+            except Exception:
+                dom_text = ""
+            if not dom_text:
+                _save_error_screenshot(page)
+                log_msg("ERROR: Comment text did not reach the DOM after keyboard.type")
+                return False
+            log_msg(f"Comment text confirmed in DOM: {dom_text!r}")
+
             time.sleep(random.uniform(0.8, 1.8))
 
             post_button = page.locator('[data-e2e="comment-post"]').first
             post_button.wait_for(state="visible", timeout=5000)
 
-            with page.expect_response(
-                lambda r: "/api/comment/publish/" in r.url
-                and r.request.method.upper() == "POST",
-                timeout=10000,
-            ) as resp_info:
-                _robust_click(post_button, "кнопка отправки комментария")
+            # Убедиться, что кнопка отправки активна (нет disabled / aria-disabled="true")
+            try:
+                is_disabled = (
+                    post_button.get_attribute("disabled") is not None
+                    or post_button.get_attribute("aria-disabled") == "true"
+                )
+            except Exception:
+                is_disabled = False
+            if is_disabled:
+                _save_error_screenshot(page)
+                log_msg("ERROR: Comment post button is disabled (aria-disabled/disabled)")
+                return False
+            log_msg("Comment post button is enabled")
+
+            # Проверка капчи перед ожиданием ответа сервера
+            if captcha_detector.has_captcha(page):
+                _save_error_screenshot(page)
+                log_msg("CAPTCHA_BLOCKED: TikTok captcha appeared before comment publish")
+                return False
+
+            try:
+                with page.expect_response(
+                    lambda r: "/api/comment/publish/" in r.url
+                    and r.request.method.upper() == "POST",
+                    timeout=20000,
+                ) as resp_info:
+                    _robust_click(post_button, "кнопка отправки комментария")
+                    try:
+                        page.keyboard.press("Enter")
+                    except Exception:
+                        pass
+                log_msg("Clicked [data-e2e='comment-post'] + Enter")
+            except TimeoutError as exc:
+                _save_error_screenshot(page)
                 try:
-                    page.keyboard.press("Enter")
+                    html_chunk = page.content()
+                    dump_path = BASE_DIR / "ui_autofill_error.html"
+                    dump_path.write_text(html_chunk, encoding="utf-8")
+                    log_msg(f"ERROR: Dumped page HTML to {dump_path}")
                 except Exception:
                     pass
-            log_msg("Clicked [data-e2e='comment-post'] + Enter")
+                if captcha_detector.has_captcha(page):
+                    log_msg("CAPTCHA_BLOCKED: TikTok captcha detected during expect_response timeout")
+                else:
+                    log_msg(f"ERROR: {exc}")
+                return False
 
             resp = resp_info.value
             status = getattr(resp, "status", None)

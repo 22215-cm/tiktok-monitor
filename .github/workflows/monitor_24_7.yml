@@ -75,3 +75,17 @@ jobs:
         with:
           path: state.json
           key: tiktok-monitor-state-${{ github.run_id }}
+
+      - name: Upload debug artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-artifacts-${{ github.run_id }}
+          path: |
+            ui_autofill_error.png
+            ui_autofill_error.html
+            *.png
+            hook.log
+            monitor.log
+          if-no-files-found: ignore
+          retention-days: 5

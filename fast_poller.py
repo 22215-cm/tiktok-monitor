@@ -610,7 +610,54 @@ class FastPoller:
         if videos:
             return videos
 
+        # 5. Если селектор постов пуст из-за экрана верификации или cookie-баннера,
+        # фиксируем отдельную причину вместо молчаливого фоллбэка на yt-dlp.
+        if self._is_profile_blocked_by_verification_or_cookie(page):
+            self.last_error = (
+                "CDP profile page blocked by verification screen or cookie banner; "
+                "yt-dlp fallback may also be affected"
+            )
+            logger.warning(
+                "FastPoller CDP profile @%s blocked by verification/cookie banner; "
+                "falling back to yt-dlp.",
+                username.lstrip("@"),
+            )
+        else:
+            self.last_error = "CDP returned empty video list"
+            logger.warning(
+                "FastPoller CDP returned empty list for @%s; falling back to yt-dlp.",
+                username.lstrip("@"),
+            )
+
         return []
+
+    @staticmethod
+    def _is_profile_blocked_by_verification_or_cookie(page: Any) -> bool:
+        """Return True if the TikTok profile page shows a verification screen or cookie banner
+        that would hide the [data-e2e='user-post-item'] post cards."""
+        verification_selectors = (
+            "#captcha-verify-image",
+            ".captcha_verify_container",
+            ".secsdk-captcha-wrapper",
+            ".secsdk-captcha-wrapper",
+            "#secsdk-captcha-wrapper",
+            '[id*="captcha"]',
+            '[class*="captcha_verify"]',
+            '[id*="verify-container"]',
+            '[class*="verify-container"]',
+            '[id*="cookie-consent"]',
+            '[class*="cookie-consent"]',
+            '[id*="cookie-banner"]',
+            '[class*="cookie-banner"]',
+        )
+        for selector in verification_selectors:
+            try:
+                locator = page.locator(selector).first
+                if locator.count() > 0 and locator.is_visible():
+                    return True
+            except Exception:
+                continue
+        return False
 
     def fetch_recent_videos(
         self,

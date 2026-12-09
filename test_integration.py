@@ -1009,7 +1009,9 @@ class TestUiAutofill(unittest.TestCase):
             comment_loc = mock.MagicMock()
             comment_loc.count.return_value = 1
             comment_loc.is_visible.return_value = True
+            comment_loc.text_content.return_value = "Первый! 🔥"
             post_btn = mock.MagicMock()
+            post_btn.get_attribute.return_value = None
 
             def _page_locator(sel: str):
                 wrap = mock.MagicMock()
