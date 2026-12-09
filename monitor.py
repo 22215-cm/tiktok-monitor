@@ -733,9 +733,102 @@ def _run_periodic_session_check(
         )
 
 
+def run_test_latest(logger: logging.Logger) -> int:
+    """Single-shot test mode: publish a comment on the latest existing video and exit.
+
+    Used by GitHub Actions workflow_dispatch with test_latest=true to verify
+    comment publishing without waiting for new posts. Fetches the most recent
+    video of the first target via FastPoller, launches the hook script once,
+    waits for it to finish, then exits with sys.exit(0) so the workflow
+    proceeds to upload debug artifacts.
+    """
+    if not CONFIG_PATH.exists():
+        logger.error("Missing config.json at %s", CONFIG_PATH)
+        return 1
+
+    try:
+        maintenance.run_maintenance(BASE_DIR)
+    except Exception as exc:
+        logger.warning("Initial maintenance failed: %s", exc)
+
+    config = load_config()
+    targets = resolve_targets(config)
+    if not targets:
+        logger.error("No targets or username configured in config.json.")
+        return 1
+
+    if os.name != "nt":
+        pm = proxy_manager.ProxyManager([])
+        owns_forwarder = False
+    else:
+        pm = proxy_manager.ProxyManager.from_config(config)
+        owns_forwarder = False
+        proxy_port = int(config.get("proxy_forwarder_port", pm.local_port) or 18080)
+        owns_forwarder = _ensure_forwarder_running(pm, proxy_port, owns_forwarder, logger)
+
+    cdp_port = int(config.get("cdp_port", 9222) or 9222)
+    cdp_url = f"http://127.0.0.1:{cdp_port}"
+    poller = fast_poller.FastPoller(
+        cdp_url=cdp_url,
+        poll_interval=2.0,
+        fallback_fetcher=fetch_recent_videos,
+    )
+
+    try:
+        primary_username = targets[0]["username"]
+        t_sec_uid = targets[0].get("sec_uid", "")
+        cookiefile = str(config.get("cookiefile", "")).strip()
+        effective_proxy = _get_effective_proxy(pm)
+
+        videos = poller.fetch_recent_videos(
+            primary_username,
+            limit=5,
+            sec_uid=t_sec_uid,
+            cookiefile=cookiefile,
+            proxy=effective_proxy,
+        )
+        if not videos:
+            logger.error("No videos found for @%s; nothing to test.", primary_username)
+            return 1
+
+        latest_video = videos[0]
+        latest_url = latest_video["url"]
+        logger.info(
+            "Test-latest: latest video for @%s: %s",
+            primary_username,
+            latest_url,
+        )
+
+        hook_script = str(config.get("on_new_video_script", "ui_autofill_test.py")).strip()
+        proc = run_on_new_video_script(hook_script, latest_url, logger)
+        if proc is not None:
+            try:
+                proc.wait(timeout=120)
+                logger.info("Test-latest: hook script finished for %s", latest_url)
+            except Exception as exc:
+                logger.warning("Hook script did not finish within 120s: %s", exc)
+        else:
+            logger.warning("Test-latest: hook script was not launched for %s", latest_url)
+
+        return 0
+    finally:
+        poller.close()
+        if owns_forwarder:
+            pm.stop_forwarder()
+
+
 def run_monitor() -> int:
     """Main polling loop."""
     logger = setup_logging()
+
+    # Single-shot test mode: publish comment on latest existing video and exit.
+    test_latest = (
+        "--test-latest" in sys.argv
+        or os.environ.get("TEST_LATEST_ONCE", "").strip().lower() in ("1", "true", "yes", "on")
+    )
+    if test_latest:
+        return run_test_latest(logger)
+
     mutex = acquire_single_instance_mutex()
     if os.name == "nt" and mutex is None:
         logger.info("Another monitor instance is already running. Exiting.")

@@ -2,6 +2,11 @@ name: TikTok Monitor 24/7
 
 on:
   workflow_dispatch:
+    inputs:
+      test_latest:
+        description: 'Run single-shot test on latest video and exit'
+        type: boolean
+        default: false
   schedule:
     - cron: '0 */5 * * *'
 
@@ -66,6 +71,7 @@ jobs:
           MONITOR_MAX_RUNTIME_SECONDS: "19800"
           PYTHONUNBUFFERED: "1"
           RESIDENTIAL_PROXY: ${{ secrets.RESIDENTIAL_PROXY }}
+          TEST_LATEST_ONCE: ${{ inputs.test_latest && '1' || '0' }}
         run: |
           timeout 19860s xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python monitor.py || [ $? -eq 124 ]
 
