@@ -60,6 +60,9 @@ jobs:
           MONITOR_MAX_RUNTIME_SECONDS: "19800"
           PYTHONUNBUFFERED: "1"
         run: |
+          touch monitor.log hook.log
+          tail -f monitor.log hook.log &
+          TAIL_PID=$!
           (
             while true; do
               sleep 900
@@ -70,7 +73,7 @@ jobs:
             done
           ) &
           SNAP_PID=$!
-          trap "kill $SNAP_PID 2>/dev/null || true" EXIT
+          trap "kill $SNAP_PID $TAIL_PID 2>/dev/null || true" EXIT
 
           timeout 19860s python monitor.py || [ $? -eq 124 ]
 
