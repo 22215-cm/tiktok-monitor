@@ -1,0 +1,26 @@
+# Local browser profiles & sessions (never commit personal cookies!)
+cdp_profile/
+browser_profile/
+tiktok_state.json
+cookies.txt
+ls_dump.json
+browser_ua.txt
+state.periodic_backup.json
+
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Logs, archives & screenshots
+archive/
+*.log
+*.png
+*.lock
+
+# OS / IDE
+.DS_Store
+Thumbs.db

@@ -1,0 +1,97 @@
+name: TikTok Monitor 24/7
+
+on:
+  workflow_dispatch:
+  push:
+  schedule:
+    - cron: '0 */5 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Python dependencies and Playwright Chromium
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m playwright install chromium
+          python -m playwright install-deps chromium
+
+      - name: Restore tiktok_state.json and config.json from Secrets (with repo fallback)
+        env:
+          SECRET_TIKTOK_STATE: ${{ secrets.TIKTOK_STATE_JSON }}
+          SECRET_CONFIG_JSON: ${{ secrets.CONFIG_JSON }}
+        run: |
+          if [ -n "$SECRET_TIKTOK_STATE" ]; then
+            printf '%s' "$SECRET_TIKTOK_STATE" > tiktok_state.json
+            echo "Restored tiktok_state.json from GitHub Secret."
+          elif [ -f tiktok_state.json ]; then
+            echo "Using repository tiktok_state.json fallback."
+          else
+            echo "WARNING: No tiktok_state.json found in Secrets or repository."
+          fi
+
+          if [ -n "$SECRET_CONFIG_JSON" ]; then
+            printf '%s' "$SECRET_CONFIG_JSON" > config.json
+            echo "Restored config.json from GitHub Secret."
+          elif [ -f config.json ]; then
+            echo "Using repository config.json fallback."
+          else
+            echo "ERROR: No config.json found in Secrets or repository."
+            exit 1
+          fi
+
+      - name: Run monitor.py for 5h 30m with periodic state backup
+        env:
+          MONITOR_MAX_RUNTIME_SECONDS: "19800"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          (
+            while true; do
+              sleep 900
+              if [ -f state.json ]; then
+                cp state.json state.periodic_backup.json || true
+                echo "[$(date -u '+%Y-%m-%d %H:%M:%S')] Periodic state.json snapshot saved."
+              fi
+            done
+          ) &
+          SNAP_PID=$!
+          trap "kill $SNAP_PID 2>/dev/null || true" EXIT
+
+          timeout 19860s python monitor.py || [ $? -eq 124 ]
+
+      - name: Persist updated state.json to repository (if changed)
+        if: always()
+        run: |
+          if [ -f state.json ] && [ -n "$(git status --porcelain state.json)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add state.json
+            git commit -m "chore: update state.json [skip ci]" || true
+            git push || true
+          fi
+
+      - name: Upload state and logs artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-state-and-logs
+          path: |
+            state.json
+            monitor.log
+            hook.log
+          if-no-files-found: ignore
