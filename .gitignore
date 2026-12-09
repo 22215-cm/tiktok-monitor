@@ -2,6 +2,8 @@
 cdp_profile/
 browser_profile/
 tiktok_state.json
+config.json
+state.json
 cookies.txt
 ls_dump.json
 browser_ua.txt

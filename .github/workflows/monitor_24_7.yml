@@ -31,23 +31,26 @@ jobs:
           python -m playwright install chromium
           python -m playwright install-deps chromium
 
-      - name: Restore tiktok_state.json from Secret (and use repo config.json)
+      - name: Restore tiktok_state.json and config.json from Secrets
         env:
           SECRET_TIKTOK_STATE: ${{ secrets.TIKTOK_STATE_JSON }}
+          SECRET_CONFIG_JSON: ${{ secrets.CONFIG_JSON }}
         run: |
           if [ -n "$SECRET_TIKTOK_STATE" ]; then
             printf '%s' "$SECRET_TIKTOK_STATE" > tiktok_state.json
             echo "Restored tiktok_state.json from GitHub Secret."
-          elif [ -f tiktok_state.json ]; then
-            echo "Using repository tiktok_state.json fallback."
           else
-            echo "WARNING: No tiktok_state.json found in Secrets or repository."
+            echo "WARNING: No TIKTOK_STATE_JSON secret found."
           fi
 
-          if [ -f config.json ]; then
-            echo "Using repository config.json."
+          if [ -n "$SECRET_CONFIG_JSON" ]; then
+            printf '%s' "$SECRET_CONFIG_JSON" > config.json
+            echo "Restored config.json from GitHub Secret."
+          elif [ -f config.example.json ]; then
+            cp config.example.json config.json
+            echo "WARNING: No CONFIG_JSON secret found; copied config.example.json."
           else
-            echo "ERROR: No config.json found in repository."
+            echo "ERROR: No CONFIG_JSON secret or config.example.json found."
             exit 1
           fi
 
@@ -72,17 +75,6 @@ jobs:
           trap "kill $SNAP_PID $TAIL_PID 2>/dev/null || true" EXIT
 
           timeout 19860s python monitor.py || [ $? -eq 124 ]
-
-      - name: Persist updated state.json to repository (if changed)
-        if: always()
-        run: |
-          if [ -f state.json ] && [ -n "$(git status --porcelain state.json)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add state.json
-            git commit -m "chore: update state.json [skip ci]" || true
-            git push || true
-          fi
 
       - name: Upload state and logs artifact
         if: always()

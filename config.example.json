@@ -1,0 +1,27 @@
+{
+  "username": "TARGET_USERNAME_HERE",
+  "sec_uid": "",
+  "cookiefile": "",
+  "proxy": "",
+  "check_interval_seconds": 25,
+  "poll_interval_seconds": 2,
+  "fast_poll_interval_seconds": 2,
+  "jitter_seconds": 5,
+  "comment_text": "Первый!",
+  "comments_list": [
+    "Первый!"
+  ],
+  "copy_to_clipboard": true,
+  "open_in_browser": true,
+  "windows_toast": true,
+  "telegram_bot_token": "",
+  "telegram_chat_id": "",
+  "server_mode": false,
+  "on_new_video_script": "ui_autofill_test.py",
+  "targets": [
+    {
+      "username": "TARGET_USERNAME_HERE",
+      "sec_uid": ""
+    }
+  ]
+}
