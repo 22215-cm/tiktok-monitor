@@ -641,7 +641,7 @@ def wait_for_comment_input(page: Page, timeout_sec: int = 30) -> bool:
 def _save_error_screenshot(page: Page | None) -> None:
     if page is None:
         return
-    shot_err = BASE_DIR / "ui_autofill_error.png"
+    shot_err = os.path.abspath("ui_autofill_error.png")
     try:
         page.screenshot(path=str(shot_err))
     except Exception:
@@ -717,20 +717,23 @@ def run_autofill_test(target_url: str) -> bool:
             _robust_click(comment_input, "поле ввода комментария")
             log_msg("Focused comment input")
 
-            type_delay = random.randint(40, 120)
-            page.keyboard.type(test_text, delay=type_delay)
-            log_msg(f"Typed test text with delay={type_delay}ms")
-
-            # Убедиться, что текст реально попал в DOM после ввода
+            # Очистить поле и вставить текст целиком, чтобы не ломать Draft.js state.
+            # Посимвольный keyboard.type сбивает курсор в React-поле и портит текст
+            # (например, 'Первый! 🔥' превращался в 'Пый! 🔥ев').
             try:
-                dom_text = (comment_input.text_content(timeout=2000) or "").strip()
+                comment_input.fill("")
             except Exception:
-                dom_text = ""
-            if not dom_text:
-                _save_error_screenshot(page)
-                log_msg("ERROR: Comment text did not reach the DOM after keyboard.type")
-                return False
-            log_msg(f"Comment text confirmed in DOM: {dom_text!r}")
+                pass
+            page.keyboard.insert_text(test_text)
+            log_msg(f"Inserted comment text via keyboard.insert_text: {test_text!r}")
+
+            # События Space + Backspace заставляют React пересчитать внутреннее
+            # состояние поля и гарантированно разблокировать кнопку отправки.
+            try:
+                page.keyboard.press("Space")
+                page.keyboard.press("Backspace")
+            except Exception:
+                pass
 
             time.sleep(random.uniform(0.8, 1.8))
 
@@ -757,23 +760,77 @@ def run_autofill_test(target_url: str) -> bool:
                 log_msg("CAPTCHA_BLOCKED: TikTok captcha appeared before comment publish")
                 return False
 
+            # Закрыть возможные баннеры cookies / модалки, которые могут перекрывать кнопку отправки
+            for close_sel in (
+                '[data-e2e="cookie-accept"], [data-e2e="cookie-accept-all"], [data-e2e="banner-reject"], [data-e2e="banner-accept"]',
+                '[class*="cookie-accept"], [class*="cookie-accept-all"]',
+                '[aria-label="Закрыть"], [aria-label="Close"]',
+            ):
+                try:
+                    close_loc = page.locator(close_sel).first
+                    if close_loc.count() > 0 and close_loc.is_visible():
+                        close_loc.click(timeout=2000)
+                        log_msg(f"Закрыт перекрывающий элемент: {close_sel}")
+                        time.sleep(0.5)
+                        break
+                except Exception:
+                    pass
+
+            # Определить, какой элемент находится под_center_ кнопки (диагностика перекрытия оверлеем)
+            overlay_desc = ""
+            try:
+                box = post_button.bounding_box()
+                if box:
+                    cx = box["x"] + box["width"] / 2
+                    cy = box["y"] + box["height"] / 2
+                    overlay_desc = page.evaluate(
+                        """(x, y) => {
+                            const el = document.elementFromPoint(x, y);
+                            if (!el) return null;
+                            return {
+                                tag: el.tagName,
+                                id: el.id || '',
+                                cls: el.className || '',
+                                'data-e2e': el.getAttribute('data-e2e') || '',
+                                text: (el.innerText || '').substring(0, 60)
+                            };
+                        }""",
+                        cx, cy,
+                    )
+                    if overlay_desc:
+                        log_msg(f"Элемент под кнопкой отправки: {overlay_desc}")
+            except Exception:
+                pass
+
+            # Попытка обычного клика без force — если не проходит, что-то перекрывает кнопку.
+            # Клик должен быть внутри expect_response, чтобы перехватить ответ сервера.
             try:
                 with page.expect_response(
                     lambda r: "/api/comment/publish/" in r.url
                     and r.request.method.upper() == "POST",
                     timeout=20000,
                 ) as resp_info:
-                    _robust_click(post_button, "кнопка отправки комментария")
+                    try:
+                        post_button.click(timeout=5000)
+                        log_msg("Clicked [data-e2e='comment-post'] (обычный клик)")
+                    except Exception as click_exc:
+                        _save_error_screenshot(page)
+                        log_msg(
+                            f"ERROR: Обычный клик по кнопке отправки не проходит: "
+                            f"{str(click_exc).splitlines()[0]}. "
+                            f"Элемент под кнопкой: {overlay_desc or 'неизвестно'}"
+                        )
+                        return False
                     try:
                         page.keyboard.press("Enter")
                     except Exception:
                         pass
-                log_msg("Clicked [data-e2e='comment-post'] + Enter")
+                    log_msg("Clicked [data-e2e='comment-post'] + Enter")
             except TimeoutError as exc:
                 _save_error_screenshot(page)
                 try:
                     html_chunk = page.content()
-                    dump_path = BASE_DIR / "ui_autofill_error.html"
+                    dump_path = os.path.abspath("ui_autofill_error.html")
                     dump_path.write_text(html_chunk, encoding="utf-8")
                     log_msg(f"ERROR: Dumped page HTML to {dump_path}")
                 except Exception:
