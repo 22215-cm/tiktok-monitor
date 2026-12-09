@@ -376,6 +376,30 @@ def find_profile_page(browser: Browser, username: str) -> Page | None:
     return None
 
 
+def _robust_click(locator: Any, label: str, timeout: int = 5000) -> None:
+    """Click with fallbacks (scroll, force, JS dispatch); the error names the failing step."""
+    attempts = (
+        ("обычный клик", lambda: locator.click(timeout=timeout)),
+        (
+            "прокрутка + клик",
+            lambda: (locator.scroll_into_view_if_needed(timeout=2000), locator.click(timeout=timeout)),
+        ),
+        ("force-клик", lambda: locator.click(timeout=2000, force=True)),
+        ("JS-клик", lambda: locator.dispatch_event("click")),
+    )
+    last_exc: Exception | None = None
+    for name, action in attempts:
+        try:
+            action()
+            if last_exc is not None:
+                log_msg(f"Клик '{label}' удался способом: {name}")
+            return
+        except Exception as exc:
+            last_exc = exc
+            log_msg(f"Клик '{label}' ({name}) не удался: {str(exc).splitlines()[0]}")
+    raise RuntimeError(f"Не удалось кликнуть: {label}: {str(last_exc).splitlines()[0]}")
+
+
 def _open_via_profile_spa(
     page: Page, target_url: str, *, already_on_profile: bool = False
 ) -> bool:
@@ -408,7 +432,7 @@ def _open_via_profile_spa(
         exact_link = page.locator(f'[data-e2e="user-post-item"] a[href*="{video_id}"]').first
         cnt = exact_link.count()
         if isinstance(cnt, int) and cnt > 0:
-            exact_link.click(timeout=5000)
+            _robust_click(exact_link, "карточка видео в профиле")
             log_msg(f"Clicked video {video_id} in profile via SPA navigation.")
             clicked = True
         elif already_on_profile:
@@ -417,12 +441,12 @@ def _open_via_profile_spa(
             post_links.first.wait_for(state="visible", timeout=10000)
             cnt = exact_link.count()
             if isinstance(cnt, int) and cnt > 0:
-                exact_link.click(timeout=5000)
+                _robust_click(exact_link, "карточка видео после перезагрузки профиля")
                 log_msg(f"Clicked video {video_id} after profile reload.")
                 clicked = True
 
     if not clicked:
-        post_links.first.click(timeout=5000)
+        _robust_click(post_links.first, "первая карточка в профиле")
         log_msg("Clicked first [data-e2e='user-post-item'] a in profile via SPA navigation.")
 
     if video_id:
@@ -613,7 +637,7 @@ def run_autofill_test(target_url: str) -> bool:
                 log_msg("ERROR: Comment input disappeared before focus")
                 return False
 
-            comment_input.click(timeout=5000)
+            _robust_click(comment_input, "поле ввода комментария")
             log_msg("Focused comment input")
 
             page.keyboard.insert_text(test_text)
@@ -627,7 +651,7 @@ def run_autofill_test(target_url: str) -> bool:
                 and r.request.method.upper() == "POST",
                 timeout=10000,
             ) as resp_info:
-                post_button.click(timeout=5000)
+                _robust_click(post_button, "кнопка отправки комментария")
                 try:
                     page.keyboard.press("Enter")
                 except Exception:
