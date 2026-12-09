@@ -263,16 +263,8 @@ class TestFastPoller(unittest.TestCase):
     def test_uses_cdp_navigates_from_about_blank_and_reuses_single_tab(self) -> None:
         pw_cm, pw, browser, page = self._build_mock_playwright(initial_url="about:blank")
         page.evaluate.side_effect = [
-            {
-                "ok": True,
-                "status": 200,
-                "data": {"itemList": [{"id": "5551"}]},
-            },
-            {
-                "ok": True,
-                "status": 200,
-                "data": {"itemList": [{"id": "5552"}, {"id": "5551"}]},
-            },
+            ["/@alice/video/5551"],
+            ["/@alice/video/5552", "/@alice/video/5551"],
         ]
         fallback = mock.MagicMock(return_value=[])
         poller = fast_poller.FastPoller(
@@ -304,8 +296,7 @@ class TestFastPoller(unittest.TestCase):
         page.goto.assert_called_once()
         self.assertEqual(page.goto.call_args.args[0], "https://www.tiktok.com/@alice")
         self.assertEqual(page.evaluate.call_count, 2)
-        self.assertIn("/api/post/item_list/", page.evaluate.call_args.args[1])
-        self.assertIn("secUid=SEC123", page.evaluate.call_args.args[1])
+        self.assertIn("user-post-item", page.evaluate.call_args.args[0])
         fallback.assert_not_called()
 
     def test_reuses_existing_about_blank_tab_instead_of_opening_new_tab(self) -> None:
@@ -361,12 +352,11 @@ class TestFastPoller(unittest.TestCase):
         )
         fallback.assert_not_called()
 
-    def test_falls_back_to_dom_anchors_when_html_has_no_matches(self) -> None:
+    def test_reads_dom_anchors_first_without_api_or_html(self) -> None:
         pw_cm, _pw, _browser, page = self._build_mock_playwright(
             initial_url="https://www.tiktok.com/@alice"
         )
         page.evaluate.side_effect = [
-            {"ok": True, "status": 200, "data": {"itemList": []}},
             ["https://www.tiktok.com/@alice/video/6001", "/@alice/video/6002"],
         ]
         page.content.return_value = "<html><body>empty shell</body></html>"
@@ -387,6 +377,50 @@ class TestFastPoller(unittest.TestCase):
                 {"id": "6002", "url": "https://www.tiktok.com/@alice/video/6002"},
             ],
         )
+        fallback.assert_not_called()
+
+    def test_navigation_race_in_evaluate_retries_and_does_not_fall_back_to_ytdlp(self) -> None:
+        pw_cm, _pw, browser, page = self._build_mock_playwright(
+            initial_url="https://www.tiktok.com/@alice"
+        )
+        page.evaluate.side_effect = [
+            Exception("Page.evaluate: Execution context was destroyed, most likely because of a navigation"),
+            ["/@alice/video/7001"],
+        ]
+        fallback = mock.MagicMock()
+        poller = fast_poller.FastPoller(fallback_fetcher=fallback)
+
+        with (
+            mock.patch.object(fast_poller, "is_cdp_available", return_value=True),
+            mock.patch.object(fast_poller, "sync_playwright", return_value=pw_cm),
+        ):
+            res = poller.fetch_recent_videos("alice", limit=5, sec_uid="SEC1")
+
+        self.assertEqual(poller.last_source, "cdp")
+        self.assertEqual(res, [{"id": "7001", "url": "https://www.tiktok.com/@alice/video/7001"}])
+        fallback.assert_not_called()
+        page.close.assert_not_called()
+
+    def test_api_evaluate_failure_is_not_fatal(self) -> None:
+        pw_cm, _pw, _browser, page = self._build_mock_playwright(
+            initial_url="https://www.tiktok.com/@alice"
+        )
+        page.evaluate.side_effect = [
+            [],
+            Exception("Page.evaluate: Execution context was destroyed"),
+        ]
+        page.content.return_value = '<a href="/@alice/video/8001">x</a>'
+        fallback = mock.MagicMock()
+        poller = fast_poller.FastPoller(fallback_fetcher=fallback)
+
+        with (
+            mock.patch.object(fast_poller, "is_cdp_available", return_value=True),
+            mock.patch.object(fast_poller, "sync_playwright", return_value=pw_cm),
+        ):
+            res = poller.fetch_recent_videos("alice", limit=5, sec_uid="SEC1")
+
+        self.assertEqual(poller.last_source, "cdp")
+        self.assertEqual([v["id"] for v in res], ["8001"])
         fallback.assert_not_called()
 
     def test_falls_back_to_ytdlp_when_cdp_unreachable(self) -> None:

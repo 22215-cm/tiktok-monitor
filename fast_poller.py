@@ -420,49 +420,7 @@ class FastPoller:
         timeout_ms = max(1000, int(self.timeout_sec * 1000))
         page = self._ensure_poller_page(clean_user)
 
-        current_url = str(getattr(page, "url", "") or "")
-        if not self._is_tiktok_origin(current_url):
-            page.goto(profile_url, wait_until="domcontentloaded", timeout=timeout_ms)
-
-        # 1. Try in-context same-origin profile API fetch when sec_uid is known
-        if sec_uid.strip():
-            api_path = (
-                "/api/post/item_list/?"
-                + urllib.parse.urlencode(
-                    {
-                        "aid": "1988",
-                        "count": str(max(limit, 5)),
-                        "secUid": sec_uid.strip(),
-                        "cursor": "0",
-                    }
-                )
-            )
-            api_result = page.evaluate(
-                """async (apiPath) => {
-                    try {
-                        const resp = await fetch(apiPath, {
-                            method: 'GET',
-                            credentials: 'include'
-                        });
-                        if (!resp.ok) {
-                            return { ok: false, status: resp.status, data: null };
-                        }
-                        const data = await resp.json();
-                        return { ok: true, status: resp.status, data };
-                    } catch (err) {
-                        return { ok: false, status: 0, error: String(err), data: null };
-                    }
-                }""",
-                api_path,
-            )
-            if isinstance(api_result, dict) and api_result.get("ok"):
-                parsed = parse_profile_api_response(
-                    api_result.get("data"), clean_user, limit=limit
-                )
-                if parsed:
-                    return parsed
-
-        # 2. Refresh/navigate to profile page and wait briefly for post cards to render
+        # 1. Navigate/refresh the profile page first and wait for post cards to render
         target_profile_prefix = f"/@{clean_user}".lower()
         current_url = str(getattr(page, "url", "") or "")
         if target_profile_prefix not in current_url.lower() or "/video/" in current_url.lower() or "/photo/" in current_url.lower():
@@ -482,17 +440,25 @@ class FastPoller:
             except Exception:
                 pass
 
-        # 2. Direct DOM anchor scan first (fastest and works after SPA hydration)
-        try:
-            hrefs = page.evaluate(
-                """(user) => {
-                    const anchors = Array.from(document.querySelectorAll('[data-e2e="user-post-item"] a, a[href*="/video/"], a[href*="/photo/"]'));
-                    return anchors.map(a => a.getAttribute('href') || a.href || '');
-                }""",
-                clean_user,
-            )
-        except Exception:
-            hrefs = None
+        # 2. Direct DOM anchor scan (retry once if the SPA re-navigates mid-evaluate)
+        hrefs = None
+        for _attempt in range(2):
+            try:
+                hrefs = page.evaluate(
+                    """(user) => {
+                        const anchors = Array.from(document.querySelectorAll('[data-e2e="user-post-item"] a, a[href*="/video/"], a[href*="/photo/"]'));
+                        return anchors.map(a => a.getAttribute('href') || a.href || '');
+                    }""",
+                    clean_user,
+                )
+                break
+            except Exception:
+                hrefs = None
+                if hasattr(page, "wait_for_load_state"):
+                    try:
+                        page.wait_for_load_state("domcontentloaded", timeout=3000)
+                    except Exception:
+                        pass
 
         if isinstance(hrefs, list):
             dom_videos: list[dict[str, str]] = []
@@ -512,7 +478,48 @@ class FastPoller:
             if dom_videos:
                 return dom_videos
 
-        # 3. Fallback to profile HTML / rehydration JSON extraction
+        # 3. Optional same-origin API fetch (non-fatal: may return empty without X-Bogus)
+        if sec_uid.strip():
+            api_path = (
+                "/api/post/item_list/?"
+                + urllib.parse.urlencode(
+                    {
+                        "aid": "1988",
+                        "count": str(max(limit, 5)),
+                        "secUid": sec_uid.strip(),
+                        "cursor": "0",
+                    }
+                )
+            )
+            try:
+                api_result = page.evaluate(
+                    """async (apiPath) => {
+                        try {
+                            const resp = await fetch(apiPath, {
+                                method: 'GET',
+                                credentials: 'include'
+                            });
+                            if (!resp.ok) {
+                                return { ok: false, status: resp.status, data: null };
+                            }
+                            const data = await resp.json();
+                            return { ok: true, status: resp.status, data };
+                        } catch (err) {
+                            return { ok: false, status: 0, error: String(err), data: null };
+                        }
+                    }""",
+                    api_path,
+                )
+            except Exception:
+                api_result = None
+            if isinstance(api_result, dict) and api_result.get("ok"):
+                parsed = parse_profile_api_response(
+                    api_result.get("data"), clean_user, limit=limit
+                )
+                if parsed:
+                    return parsed
+
+        # 4. Fallback to profile HTML / rehydration JSON extraction
         try:
             html = page.content()
         except Exception:
