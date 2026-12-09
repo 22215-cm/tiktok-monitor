@@ -821,11 +821,7 @@ def run_autofill_test(target_url: str) -> bool:
                             f"Элемент под кнопкой: {overlay_desc or 'неизвестно'}"
                         )
                         return False
-                    try:
-                        page.keyboard.press("Enter")
-                    except Exception:
-                        pass
-                    log_msg("Clicked [data-e2e='comment-post'] + Enter")
+                    log_msg("Clicked [data-e2e='comment-post']")
             except TimeoutError as exc:
                 _save_error_screenshot(page)
                 try:
