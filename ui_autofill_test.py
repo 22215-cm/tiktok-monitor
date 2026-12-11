@@ -826,7 +826,7 @@ def run_autofill_test(target_url: str) -> bool:
                 _save_error_screenshot(page)
                 try:
                     html_chunk = page.content()
-                    dump_path = os.path.abspath("ui_autofill_error.html")
+                    dump_path = Path(os.path.abspath("ui_autofill_error.html"))
                     dump_path.write_text(html_chunk, encoding="utf-8")
                     log_msg(f"ERROR: Dumped page HTML to {dump_path}")
                 except Exception:
