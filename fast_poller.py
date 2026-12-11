@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
 import weakref
@@ -353,12 +354,15 @@ class FastPoller:
         timeout_sec: float = 10.0,
         fallback_fetcher: Callable[..., list[dict[str, str]]] | None = None,
         use_proxy: bool = False,
+        prefer_fallback: bool = False,
     ) -> None:
         self.cdp_url = cdp_url.rstrip("/")
         self.poll_interval = float(poll_interval)
         self.timeout_sec = float(timeout_sec)
         self.fallback_fetcher = fallback_fetcher or fetch_via_ytdlp
         self.use_proxy = bool(use_proxy)
+        self.prefer_fallback = bool(prefer_fallback)
+        self._cdp_blocked_until: float = 0.0
         self.last_source: str = "cdp"
         self.last_error: str | None = None
 
@@ -624,6 +628,7 @@ class FastPoller:
         # 5. Если селектор постов пуст из-за экрана верификации или cookie-баннера,
         # фиксируем отдельную причину вместо молчаливого фоллбэка на yt-dlp.
         if self._is_profile_blocked_by_verification_or_cookie(page):
+            self._cdp_blocked_until = time.monotonic() + 300.0
             self.last_error = (
                 "CDP profile page blocked by verification screen or cookie banner; "
                 "yt-dlp fallback may also be affected"
@@ -679,6 +684,28 @@ class FastPoller:
         proxy: str = "",
     ) -> list[dict[str, str]]:
         """Fetch recent videos via CDP if available, transparently falling back to yt-dlp."""
+        if self.prefer_fallback:
+            self.last_source = "yt-dlp"
+            self.last_error = "prefer_fallback enabled (skipping CDP)"
+            return self.fallback_fetcher(
+                username,
+                limit=limit,
+                sec_uid=sec_uid,
+                cookiefile=cookiefile,
+                proxy=proxy,
+            )
+
+        if time.monotonic() < self._cdp_blocked_until:
+            self.last_source = "yt-dlp"
+            self.last_error = "CDP temporarily bypassed after verification/cookie block"
+            return self.fallback_fetcher(
+                username,
+                limit=limit,
+                sec_uid=sec_uid,
+                cookiefile=cookiefile,
+                proxy=proxy,
+            )
+
         if os.name != "nt" or is_cdp_available(self.cdp_url, timeout=min(1.5, self.timeout_sec)):
             try:
                 videos = self._fetch_via_cdp(username, limit=limit, sec_uid=sec_uid)

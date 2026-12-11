@@ -9,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import weakref
@@ -731,6 +732,7 @@ def run_autofill_test(target_url: str) -> bool:
         cdp_url = CDP_URL if cdp_port == CDP_PORT else f"http://{CDP_HOST}:{cdp_port}"
 
         with sync_playwright() as p:
+            comment_list_event = threading.Event()
             if os.name != "nt":
                 launch_kwargs: dict[str, Any] = {
                     "headless": False,
@@ -776,9 +778,12 @@ def run_autofill_test(target_url: str) -> bool:
                             if "/api/comment/list/" in r_url:
                                 hdrs = dict(getattr(r, "headers", None) or {})
                                 clen = hdrs.get("content-length", "?")
+                                r_status = getattr(r, "status", "?")
                                 log_msg(
-                                    f"Comment list response: status={getattr(r, 'status', '?')}, content-length={clen}"
+                                    f"Comment list response: status={r_status}, content-length={clen}"
                                 )
+                                if r_status == 200 and str(clen) != "0":
+                                    comment_list_event.set()
                         except Exception:
                             pass
 
@@ -818,38 +823,33 @@ def run_autofill_test(target_url: str) -> bool:
                 )
                 return False
 
-            # Дождаться загрузки списка комментариев (/api/comment/list/), чтобы msToken успел инициализироваться
-            comment_list_loaded = False
-            for list_sel in (
-                '[data-e2e="comment-level-1"]',
-                '[data-e2e="comment-item"]',
-            ):
-                try:
-                    loc = page.locator(list_sel).first
-                    loc.wait_for(state="visible", timeout=3000)
-                    comment_list_loaded = True
-                    log_msg(f"Comment list item visible ({list_sel}); msToken ready.")
-                    break
-                except Exception:
-                    continue
-            if not comment_list_loaded:
-                log_msg("Comment list items not visible within 3s; scrolling / clicking comment icon to trigger /api/comment/list/.")
-                try:
-                    page.mouse.wheel(0, 300)
-                except Exception:
-                    pass
-                for icon_sel in (
-                    '[data-e2e="comment-icon"]',
-                    '[data-e2e="browse-comment-icon"]',
+            # Реактивно ждём ответа /api/comment/list/ или видимости комментариев (не более 1.5с)
+            def _is_comment_list_visible() -> bool:
+                for list_sel in (
+                    '[data-e2e="comment-level-1"]',
+                    '[data-e2e="comment-item"]',
                 ):
                     try:
-                        icon_loc = page.locator(icon_sel).first
-                        if icon_loc.count() > 0 and icon_loc.is_visible():
-                            icon_loc.click(timeout=1500)
-                            break
+                        loc = page.locator(list_sel).first
+                        if loc.count() > 0 and loc.is_visible():
+                            return True
                     except Exception:
                         continue
-                time.sleep(2.5)
+                return False
+
+            if comment_list_event.is_set() or _is_comment_list_visible():
+                log_msg("Comment list already ready; proceeding immediately.")
+            else:
+                try:
+                    page.mouse.wheel(0, 200)
+                except Exception:
+                    pass
+                wait_deadline = time.monotonic() + 1.5
+                while time.monotonic() < wait_deadline:
+                    if comment_list_event.is_set() or _is_comment_list_visible():
+                        log_msg("Comment list became ready reactively.")
+                        break
+                    time.sleep(0.05)
 
             comment_input = find_visible_comment_input(page)
             if comment_input is None:
@@ -878,7 +878,7 @@ def run_autofill_test(target_url: str) -> bool:
             except Exception:
                 pass
 
-            time.sleep(random.uniform(0.8, 1.8))
+            time.sleep(random.uniform(0.3, 0.7))
 
             post_button = page.locator('[data-e2e="comment-post"]').first
             post_button.wait_for(state="visible", timeout=35000)

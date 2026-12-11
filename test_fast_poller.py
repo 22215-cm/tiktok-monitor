@@ -570,6 +570,30 @@ class TestFastPoller(unittest.TestCase):
         browser.close.assert_called_once()
         pw.stop.assert_called_once()
 
+    def test_prefer_fallback_and_verification_cooldown_skip_cdp(self) -> None:
+        expected = [{"id": "555", "url": "https://www.tiktok.com/@u/video/555"}]
+        fallback = mock.MagicMock(return_value=expected)
+
+        # 1. prefer_fallback=True skips CDP completely without checking is_cdp_available
+        poller = fast_poller.FastPoller(fallback_fetcher=fallback, prefer_fallback=True)
+        with mock.patch.object(fast_poller, "is_cdp_available") as m_cdp:
+            res = poller.fetch_recent_videos("u", limit=5)
+        self.assertEqual(res, expected)
+        self.assertEqual(poller.last_source, "yt-dlp")
+        m_cdp.assert_not_called()
+        fallback.assert_called_once()
+
+        # 2. _cdp_blocked_until in the future also skips CDP
+        fallback.reset_mock()
+        poller2 = fast_poller.FastPoller(fallback_fetcher=fallback, prefer_fallback=False)
+        poller2._cdp_blocked_until = fast_poller.time.monotonic() + 60.0
+        with mock.patch.object(fast_poller, "is_cdp_available") as m_cdp2:
+            res2 = poller2.fetch_recent_videos("u", limit=5)
+        self.assertEqual(res2, expected)
+        self.assertEqual(poller2.last_source, "yt-dlp")
+        m_cdp2.assert_not_called()
+        fallback.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

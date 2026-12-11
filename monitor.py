@@ -784,10 +784,12 @@ def run_test_latest(logger: logging.Logger) -> int:
 
         cdp_port = int(config.get("cdp_port", 9222) or 9222)
         cdp_url = f"http://127.0.0.1:{cdp_port}"
+        in_gha = os.environ.get("GITHUB_ACTIONS", "").strip().lower() in ("1", "true", "yes")
         poller = fast_poller.FastPoller(
             cdp_url=cdp_url,
             poll_interval=2.0,
             fallback_fetcher=fetch_recent_videos,
+            prefer_fallback=in_gha,
         )
 
         target_user = targets[0]["username"]
@@ -971,10 +973,12 @@ def run_monitor() -> int:
             or 2.0
         ),
     )
+    in_gha = os.environ.get("GITHUB_ACTIONS", "").strip().lower() in ("1", "true", "yes")
     poller = fast_poller.FastPoller(
         cdp_url=cdp_url,
         poll_interval=fast_interval,
         fallback_fetcher=fetch_recent_videos,
+        prefer_fallback=in_gha,
     )
 
     tg_bot = tg_notifier.TelegramBotHandler(CONFIG_PATH, cdp_url=cdp_url)
@@ -1029,8 +1033,8 @@ def run_monitor() -> int:
                         pm, proxy_port, owns_forwarder, logger
                     )
 
-            interval = max(10, int(config.get("check_interval_seconds", 25)))
-            jitter = max(0, int(config.get("jitter_seconds", 5)))
+            interval = max(3, int(config.get("check_interval_seconds", 8)))
+            jitter = max(0, int(config.get("jitter_seconds", 2)))
             fast_interval = max(
                 1.0,
                 float(
@@ -1106,7 +1110,7 @@ def run_monitor() -> int:
                     0, min(1.0, float(jitter))
                 )
             else:
-                sleep_time = interval + random.uniform(0, jitter)
+                sleep_time = interval + random.uniform(0, min(2.0, float(jitter)))
             time.sleep(sleep_time)
     except KeyboardInterrupt:
         logger.info("Monitor stopped by KeyboardInterrupt.")
