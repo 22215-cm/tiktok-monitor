@@ -42,7 +42,8 @@ def _parse_playwright_proxy(proxy_url: str | None = None) -> dict[str, str] | No
     parsed = urllib.parse.urlsplit(raw)
     if not parsed.hostname:
         return None
-    server = f"{parsed.scheme or 'http'}://{parsed.hostname}"
+    scheme = "socks5" if (parsed.scheme or "").lower() == "socks5h" else (parsed.scheme or "http")
+    server = f"{scheme}://{parsed.hostname}"
     if parsed.port:
         server += f":{parsed.port}"
     cfg: dict[str, str] = {"server": server}

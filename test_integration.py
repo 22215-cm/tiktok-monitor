@@ -1101,6 +1101,18 @@ class TestUiAutofill(unittest.TestCase):
     def test_residential_proxy_parsing_and_tg_shadow_filtered_status(self) -> None:
         self.assertIsNone(ui_autofill_test._parse_playwright_proxy(""))
         self.assertEqual(
+            ui_autofill_test._parse_playwright_proxy("socks5://127.0.0.1:40000"),
+            {"server": "socks5://127.0.0.1:40000"},
+        )
+        self.assertEqual(
+            ui_autofill_test._parse_playwright_proxy("socks5h://127.0.0.1:40000"),
+            {"server": "socks5://127.0.0.1:40000"},
+        )
+        self.assertEqual(
+            ui_autofill_test._parse_playwright_proxy("http://127.0.0.1:40000"),
+            {"server": "http://127.0.0.1:40000"},
+        )
+        self.assertEqual(
             ui_autofill_test._parse_playwright_proxy("http://u1:p1@1.2.3.4:8080"),
             {"server": "http://1.2.3.4:8080", "username": "u1", "password": "p1"},
         )

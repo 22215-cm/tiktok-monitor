@@ -426,6 +426,14 @@ class TestFastPoller(unittest.TestCase):
     def test_residential_proxy_and_route_blocking_helpers(self) -> None:
         self.assertIsNone(fast_poller._parse_playwright_proxy(""))
         self.assertEqual(
+            fast_poller._parse_playwright_proxy("socks5://127.0.0.1:40000"),
+            {"server": "socks5://127.0.0.1:40000"},
+        )
+        self.assertEqual(
+            fast_poller._parse_playwright_proxy("http://127.0.0.1:40000"),
+            {"server": "http://127.0.0.1:40000"},
+        )
+        self.assertEqual(
             fast_poller._parse_playwright_proxy("http://user:pass@5.6.7.8:9000"),
             {"server": "http://5.6.7.8:9000", "username": "user", "password": "pass"},
         )
