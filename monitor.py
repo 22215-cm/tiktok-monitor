@@ -736,66 +736,86 @@ def _run_periodic_session_check(
 def run_test_latest(logger: logging.Logger) -> int:
     """Single-shot test mode: publish a comment on the latest existing video and exit.
 
-    Used by GitHub Actions workflow_dispatch with test_latest=true to verify
-    comment publishing without waiting for new posts. Fetches the most recent
-    video of the first target via FastPoller, launches the hook script once,
-    waits for it to finish, then exits with sys.exit(0) so the workflow
-    proceeds to upload debug artifacts.
+    Always tests the latest video even if its ID is already in state.json, and
+    always sends a Telegram summary + monitor.log/hook.log + fresh error PNGs
+    directly (without proxy) in the finally block.
     """
-    if not CONFIG_PATH.exists():
-        logger.error("Missing config.json at %s", CONFIG_PATH)
-        return 1
+    run_started_wall = time.time()
+    start_ts = time.monotonic()
+    config: dict[str, Any] = {}
+    pm: proxy_manager.ProxyManager | None = None
+    owns_forwarder = False
+    poller: fast_poller.FastPoller | None = None
+
+    target_user = ""
+    latest_url = ""
+    poller_source = ""
+    poller_error = ""
+    status_note = ""
+    hook_exit_code: int | None = None
+    exit_code = 1
 
     try:
-        maintenance.run_maintenance(BASE_DIR)
-    except Exception as exc:
-        logger.warning("Initial maintenance failed: %s", exc)
+        if not CONFIG_PATH.exists():
+            status_note = f"Missing config.json at {CONFIG_PATH}"
+            logger.error(status_note)
+            return 1
 
-    config = load_config()
-    targets = resolve_targets(config)
-    if not targets:
-        logger.error("No targets or username configured in config.json.")
-        return 1
+        try:
+            maintenance.run_maintenance(BASE_DIR)
+        except Exception as exc:
+            logger.warning("Initial maintenance failed: %s", exc)
 
-    if os.name != "nt":
-        pm = proxy_manager.ProxyManager([])
-        owns_forwarder = False
-    else:
-        pm = proxy_manager.ProxyManager.from_config(config)
-        owns_forwarder = False
-        proxy_port = int(config.get("proxy_forwarder_port", pm.local_port) or 18080)
-        owns_forwarder = _ensure_forwarder_running(pm, proxy_port, owns_forwarder, logger)
+        config = load_config()
+        targets = resolve_targets(config)
+        if not targets:
+            status_note = "No targets or username configured in config.json."
+            logger.error(status_note)
+            return 1
 
-    cdp_port = int(config.get("cdp_port", 9222) or 9222)
-    cdp_url = f"http://127.0.0.1:{cdp_port}"
-    poller = fast_poller.FastPoller(
-        cdp_url=cdp_url,
-        poll_interval=2.0,
-        fallback_fetcher=fetch_recent_videos,
-    )
+        if os.name != "nt":
+            pm = proxy_manager.ProxyManager([])
+            owns_forwarder = False
+        else:
+            pm = proxy_manager.ProxyManager.from_config(config)
+            owns_forwarder = False
+            proxy_port = int(config.get("proxy_forwarder_port", pm.local_port) or 18080)
+            owns_forwarder = _ensure_forwarder_running(pm, proxy_port, owns_forwarder, logger)
 
-    try:
-        primary_username = targets[0]["username"]
+        cdp_port = int(config.get("cdp_port", 9222) or 9222)
+        cdp_url = f"http://127.0.0.1:{cdp_port}"
+        poller = fast_poller.FastPoller(
+            cdp_url=cdp_url,
+            poll_interval=2.0,
+            fallback_fetcher=fetch_recent_videos,
+        )
+
+        target_user = targets[0]["username"]
         t_sec_uid = targets[0].get("sec_uid", "")
         cookiefile = str(config.get("cookiefile", "")).strip()
         effective_proxy = _get_effective_proxy(pm)
+        if os.name != "nt" and not effective_proxy:
+            effective_proxy = os.environ.get("RESIDENTIAL_PROXY", "").strip()
 
         videos = poller.fetch_recent_videos(
-            primary_username,
+            target_user,
             limit=5,
             sec_uid=t_sec_uid,
             cookiefile=cookiefile,
             proxy=effective_proxy,
         )
+        poller_source = str(getattr(poller, "last_source", "") or "")
+        poller_error = str(getattr(poller, "last_error", "") or "")
         if not videos:
-            logger.error("No videos found for @%s; nothing to test.", primary_username)
+            status_note = f"Видео не найдены для @{target_user} (source={poller_source}, error={poller_error})"
+            logger.error("No videos found for @%s; nothing to test. (%s)", target_user, poller_error)
             return 1
 
         latest_video = videos[0]
         latest_url = latest_video["url"]
         logger.info(
-            "Test-latest: latest video for @%s: %s",
-            primary_username,
+            "Test-latest: latest video for @%s: %s (forced, ignoring state.json seen_ids)",
+            target_user,
             latest_url,
         )
 
@@ -803,18 +823,97 @@ def run_test_latest(logger: logging.Logger) -> int:
         proc = run_on_new_video_script(hook_script, latest_url, logger)
         if proc is not None:
             try:
-                proc.wait(timeout=120)
-                logger.info("Test-latest: hook script finished for %s", latest_url)
+                hook_exit_code = proc.wait(timeout=120)
+                logger.info(
+                    "Test-latest: hook script finished for %s (rc=%s)",
+                    latest_url,
+                    hook_exit_code,
+                )
             except Exception as exc:
+                status_note = f"Hook script timeout/error after 120s: {exc}"
                 logger.warning("Hook script did not finish within 120s: %s", exc)
         else:
+            status_note = f"Hook script was not launched ({hook_script})"
             logger.warning("Test-latest: hook script was not launched for %s", latest_url)
 
+        exit_code = 0
         return 0
+    except Exception as exc:
+        status_note = f"Необработанное исключение: {exc}"
+        logger.exception("Test-latest failed with unhandled exception: %s", exc)
+        exit_code = 1
+        return 1
     finally:
-        poller.close()
-        if owns_forwarder:
-            pm.stop_forwarder()
+        if poller is not None:
+            try:
+                poller.close()
+            except Exception:
+                pass
+        if owns_forwarder and pm is not None:
+            try:
+                pm.stop_forwarder()
+            except Exception:
+                pass
+
+        for handler in list(logger.handlers):
+            try:
+                handler.flush()
+            except Exception:
+                pass
+
+        if not config and CONFIG_PATH.exists():
+            try:
+                config = load_config()
+            except Exception:
+                config = {}
+
+        if tg_notifier.is_configured(config):
+            elapsed_sec = max(0.0, time.monotonic() - start_ts)
+            hook_log_path = BASE_DIR / "hook.log"
+            hook_line = tg_notifier.read_latest_hook_result(
+                hook_log_path, video_url=latest_url
+            )
+            lines = [
+                f"🧪 Тестовый прогон (TEST_LATEST_ONCE) завершён (rc={exit_code})",
+                f"Цель: @{target_user or 'не определена'}",
+            ]
+            if latest_url:
+                lines.append(f"Видео: {latest_url}")
+            if poller_source:
+                lines.append(f"Поллер: {poller_source}")
+            if poller_error:
+                lines.append(f"Ошибка поллера: {poller_error}")
+            lines.append(f"Время: {elapsed_sec:.2f} сек")
+            if hook_exit_code is not None:
+                lines.append(f"Код хука: {hook_exit_code}")
+            if status_note:
+                lines.append(f"Детали: {status_note}")
+            if hook_line and (latest_url or hook_exit_code is not None):
+                lines.append(f"Итог хука: {hook_line}")
+
+            fresh_pngs: list[Path] = []
+            try:
+                candidates = [
+                    p
+                    for p in BASE_DIR.glob("*.png")
+                    if p.is_file() and p.stat().st_mtime >= run_started_wall - 2.0
+                ]
+                candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                fresh_pngs = candidates[:5]
+            except OSError:
+                fresh_pngs = []
+
+            try:
+                tg_res = tg_notifier.send_test_latest_report(
+                    config,
+                    summary="\n".join(lines),
+                    log_paths=[LOG_PATH, hook_log_path],
+                    screenshot_paths=fresh_pngs,
+                    proxy="",
+                )
+                logger.info("Test-latest Telegram report sent: %s", tg_res)
+            except Exception as exc:
+                logger.warning("Failed to send test-latest Telegram report: %s", exc)
 
 
 def run_monitor() -> int:

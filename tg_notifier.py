@@ -247,6 +247,152 @@ def send_photo(
         return False
 
 
+def send_document(
+    token: str,
+    chat_id: str,
+    file_bytes: bytes,
+    *,
+    filename: str = "document.txt",
+    caption: str = "",
+    content_type: str = "application/octet-stream",
+    proxy: str = "",
+    timeout: float = 20.0,
+) -> bool:
+    """Send a file via Telegram sendDocument multipart/form-data. Safe no-op when unconfigured."""
+    tok = str(token or "").strip()
+    cid = str(chat_id or "").strip()
+    if not tok or not cid or not file_bytes:
+        return False
+
+    safe_name = os.path.basename(str(filename or "document.txt").strip()) or "document.txt"
+    boundary = f"----TikTokMonitorDocBoundary{os.getpid()}{int(time.time() * 1000)}"
+    parts: list[bytes] = []
+
+    def _add_field(name: str, value: str) -> None:
+        parts.append(
+            (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n"
+            ).encode("utf-8")
+        )
+
+    _add_field("chat_id", cid)
+    if caption.strip():
+        _add_field("caption", caption.strip()[:1024])
+
+    parts.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="document"; filename="{safe_name}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n"
+        ).encode("utf-8")
+        + file_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+
+    url = f"https://api.telegram.org/bot{tok}/sendDocument"
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    try:
+        with _open_url(req, proxy=proxy, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            resp_body = resp.read()
+            if status != 200:
+                return False
+            if resp_body:
+                try:
+                    parsed = json.loads(resp_body.decode("utf-8", errors="replace"))
+                    if isinstance(parsed, dict) and parsed.get("ok") is False:
+                        return False
+                except json.JSONDecodeError:
+                    pass
+            return True
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def send_test_latest_report(
+    config: dict[str, Any],
+    *,
+    summary: str,
+    log_paths: list[Path] | None = None,
+    screenshot_paths: list[Path] | None = None,
+    proxy: str = "",
+) -> dict[str, Any]:
+    """Send test-latest summary, log files, and fresh error screenshots directly to Telegram."""
+    result: dict[str, Any] = {
+        "message_sent": False,
+        "documents_sent": [],
+        "photos_sent": [],
+    }
+    if not is_configured(config):
+        return result
+
+    token = str(config.get("telegram_bot_token", "")).strip()
+    chat_id = str(config.get("telegram_chat_id", "")).strip()
+    effective_proxy = str(proxy or "").strip()
+
+    result["message_sent"] = send_message(
+        token,
+        chat_id,
+        str(summary or "").strip()[:4000] or "TEST_LATEST_ONCE completed.",
+        proxy=effective_proxy,
+        timeout=15.0,
+    )
+
+    max_doc_bytes = 49 * 1024 * 1024
+    for path in log_paths or []:
+        try:
+            p = Path(path)
+            if not p.is_file():
+                continue
+            data = p.read_bytes()
+            if not data:
+                continue
+            if len(data) > max_doc_bytes:
+                data = data[-max_doc_bytes:]
+            if send_document(
+                token,
+                chat_id,
+                data,
+                filename=p.name,
+                caption=p.name,
+                content_type="text/plain; charset=utf-8",
+                proxy=effective_proxy,
+            ):
+                result["documents_sent"].append(p.name)
+        except OSError:
+            continue
+
+    for path in screenshot_paths or []:
+        try:
+            p = Path(path)
+            if not p.is_file():
+                continue
+            data = p.read_bytes()
+            if not data:
+                continue
+            if send_photo(
+                token,
+                chat_id,
+                data,
+                caption=p.name,
+                proxy=effective_proxy,
+            ):
+                result["photos_sent"].append(p.name)
+        except OSError:
+            continue
+
+    return result
+
+
 def _resolve_effective_proxy(config: dict[str, Any]) -> str:
     """Resolve effective proxy: prefer active local forwarder, then proxies_list/proxy."""
     candidates: list[str] = []

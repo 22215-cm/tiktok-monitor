@@ -1645,5 +1645,151 @@ class TestCli(unittest.TestCase):
             self.assertIn("wd line", joined8)
 
 
+class TestTestLatestTelegramReporting(unittest.TestCase):
+    def test_send_document_and_report_direct_without_proxy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            mon_log = tmp_dir / "monitor.log"
+            hook_log = tmp_dir / "hook.log"
+            err_png = tmp_dir / "ui_autofill_error.png"
+            mon_log.write_text("monitor log line\n", encoding="utf-8")
+            hook_log.write_text("[UI_AUTOFILL_TEST] SHADOW_FILTERED: cid missing\n", encoding="utf-8")
+            err_png.write_bytes(b"\x89PNG\r\n\x1a\nfakepng")
+
+            cfg = {
+                "telegram_bot_token": "123456:ABC",
+                "telegram_chat_id": "999999",
+                "proxy": "socks5://127.0.0.1:40000",
+            }
+            calls: list[tuple[str, str]] = []
+
+            class _FakeResp:
+                status = 200
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self):
+                    return b'{"ok": true}'
+
+            def _fake_open(req, *, proxy="", timeout=10.0):
+                calls.append((req.full_url, proxy))
+                return _FakeResp()
+
+            with mock.patch.object(tg_notifier, "_open_url", side_effect=_fake_open):
+                res = tg_notifier.send_test_latest_report(
+                    cfg,
+                    summary="test summary",
+                    log_paths=[mon_log, hook_log],
+                    screenshot_paths=[err_png],
+                    proxy="",
+                )
+
+            self.assertTrue(res["message_sent"])
+            self.assertEqual(res["documents_sent"], ["monitor.log", "hook.log"])
+            self.assertEqual(res["photos_sent"], ["ui_autofill_error.png"])
+            self.assertEqual(len(calls), 4)
+            for url, used_proxy in calls:
+                self.assertEqual(used_proxy, "")
+            self.assertTrue(calls[0][0].endswith("/sendMessage"))
+            self.assertTrue(calls[1][0].endswith("/sendDocument"))
+            self.assertTrue(calls[2][0].endswith("/sendDocument"))
+            self.assertTrue(calls[3][0].endswith("/sendPhoto"))
+
+    def test_run_test_latest_forces_seen_video_and_sends_tg_report_on_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            state_path = tmp_dir / "state.json"
+            log_path = tmp_dir / "monitor.log"
+            hook_log = tmp_dir / "hook.log"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "username": "target_user",
+                        "telegram_bot_token": "123:XYZ",
+                        "telegram_chat_id": "777",
+                        "on_new_video_script": "ui_autofill_test.py",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Video 111 is already in seen_ids; TEST_LATEST_ONCE must still run on it.
+            state_path.write_text(
+                json.dumps({"username": "target_user", "seen_ids": ["111"]}),
+                encoding="utf-8",
+            )
+            log_path.write_text("init\n", encoding="utf-8")
+            hook_log.write_text(
+                "[UI_AUTOFILL_TEST] SHADOW_FILTERED: https://www.tiktok.com/@target_user/video/111\n",
+                encoding="utf-8",
+            )
+
+            logger = logging.getLogger("test_run_test_latest")
+            logger.handlers.clear()
+
+            fake_proc = mock.MagicMock()
+            fake_proc.wait.return_value = 0
+
+            with (
+                mock.patch.object(monitor, "BASE_DIR", tmp_dir),
+                mock.patch.object(monitor, "CONFIG_PATH", cfg_path),
+                mock.patch.object(monitor, "STATE_PATH", state_path),
+                mock.patch.object(monitor, "LOG_PATH", log_path),
+                mock.patch.object(monitor.maintenance, "run_maintenance"),
+                mock.patch.object(
+                    monitor.fast_poller.FastPoller,
+                    "fetch_recent_videos",
+                    return_value=[{"id": "111", "url": "https://www.tiktok.com/@target_user/video/111"}],
+                ),
+                mock.patch.object(
+                    monitor, "run_on_new_video_script", return_value=fake_proc
+                ) as m_hook,
+                mock.patch.object(
+                    monitor.tg_notifier,
+                    "send_test_latest_report",
+                    return_value={"message_sent": True, "documents_sent": ["monitor.log", "hook.log"], "photos_sent": []},
+                ) as m_report,
+            ):
+                rc = monitor.run_test_latest(logger)
+
+            self.assertEqual(rc, 0)
+            m_hook.assert_called_once_with(
+                "ui_autofill_test.py",
+                "https://www.tiktok.com/@target_user/video/111",
+                logger,
+            )
+            m_report.assert_called_once()
+            self.assertEqual(m_report.call_args.kwargs["proxy"], "")
+            self.assertIn("SHADOW_FILTERED", m_report.call_args.kwargs["summary"])
+
+            # Also verify report is sent when poller returns empty list
+            with (
+                mock.patch.object(monitor, "BASE_DIR", tmp_dir),
+                mock.patch.object(monitor, "CONFIG_PATH", cfg_path),
+                mock.patch.object(monitor, "STATE_PATH", state_path),
+                mock.patch.object(monitor, "LOG_PATH", log_path),
+                mock.patch.object(monitor.maintenance, "run_maintenance"),
+                mock.patch.object(
+                    monitor.fast_poller.FastPoller,
+                    "fetch_recent_videos",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    monitor.tg_notifier,
+                    "send_test_latest_report",
+                    return_value={"message_sent": True, "documents_sent": ["monitor.log"], "photos_sent": []},
+                ) as m_report_empty,
+            ):
+                rc_empty = monitor.run_test_latest(logger)
+
+            self.assertEqual(rc_empty, 1)
+            m_report_empty.assert_called_once()
+            self.assertIn("Видео не найдены", m_report_empty.call_args.kwargs["summary"])
+
+
 if __name__ == "__main__":
     unittest.main()
