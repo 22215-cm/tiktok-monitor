@@ -1778,6 +1778,43 @@ class TestTestLatestTelegramReporting(unittest.TestCase):
             m_report_empty.assert_called_once()
             self.assertIn("Видео не найдены", m_report_empty.call_args.kwargs["summary"])
 
+    def test_sanitize_storage_state_and_no_stealth_init_script(self) -> None:
+        raw_state = {
+            "cookies": [
+                {"name": "sessionid", "value": "auth1", "domain": ".tiktok.com"},
+                {"name": "sid_tt", "value": "auth2", "domain": ".tiktok.com"},
+                {"name": "uid_tt", "value": "auth3", "domain": ".tiktok.com"},
+                {"name": "odin_tt", "value": "auth4", "domain": ".tiktok.com"},
+                {"name": "msToken", "value": "stale1", "domain": ".tiktok.com"},
+                {"name": "s_v_web_id", "value": "stale2", "domain": ".tiktok.com"},
+                {"name": "verifyFp", "value": "stale3", "domain": ".tiktok.com"},
+                {"name": "ak_bmsc", "value": "stale4", "domain": ".tiktok.com"},
+                {"name": "bm_sv", "value": "stale5", "domain": ".tiktok.com"},
+                {"name": "bm_sz", "value": "stale6", "domain": ".tiktok.com"},
+                {"name": "_abck", "value": "stale7", "domain": ".tiktok.com"},
+                {"name": "tt_csrf_token", "value": "stale8", "domain": ".tiktok.com"},
+            ],
+            "origins": [
+                {
+                    "origin": "https://www.tiktok.com",
+                    "localStorage": [
+                        {"name": "xmst", "value": "old_xmst"},
+                        {"name": "__tea_cache_tokens_123", "value": "old_tea"},
+                    ],
+                }
+            ],
+        }
+        with mock.patch.object(ui_autofill_test, "log_msg"):
+            cleaned = ui_autofill_test.sanitize_storage_state(raw_state)
+
+        kept_names = [c["name"] for c in cleaned["cookies"]]
+        self.assertEqual(kept_names, ["sessionid", "sid_tt", "uid_tt", "odin_tt"])
+        self.assertEqual(cleaned["origins"], [{"origin": "https://www.tiktok.com", "localStorage": []}])
+
+        ctx = mock.MagicMock()
+        ui_autofill_test._apply_stealth_context(ctx)
+        ctx.add_init_script.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

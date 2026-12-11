@@ -218,26 +218,81 @@ def _parse_playwright_proxy(proxy_url: str | None = None) -> dict[str, str] | No
     return cfg
 
 
+STALE_ANTIBOT_COOKIES: frozenset[str] = frozenset(
+    {
+        "mstoken",
+        "s_v_web_id",
+        "verifyfp",
+        "ak_bmsc",
+        "bm_sv",
+        "bm_sz",
+        "_abck",
+        "tt_csrf_token",
+    }
+)
+
+
 def _apply_stealth_context(context: Any) -> None:
-    """Apply minimal init script without overriding navigator.webdriver."""
-    try:
-        context.add_init_script(STEALTH_INIT_SCRIPT)
-    except Exception:
-        pass
+    """No-op: native Chrome under xvfb with AutomationControlled disabled needs no JS prototype overrides."""
+    return None
 
 
-def _load_storage_state_arg() -> dict | str | None:
-    """Load Playwright storage_state from TIKTOK_STATE_JSON env var or tiktok_state.json."""
+def sanitize_storage_state(data: dict[str, Any]) -> dict[str, Any]:
+    """Strip environment-bound anti-bot cookies and localStorage tokens while keeping auth cookies."""
+    cleaned = dict(data)
+    raw_cookies = data.get("cookies")
+    removed_cookies = 0
+    if isinstance(raw_cookies, list):
+        kept_cookies = []
+        for cookie in raw_cookies:
+            if not isinstance(cookie, dict):
+                continue
+            cname = str(cookie.get("name", "")).strip().lower()
+            if cname in STALE_ANTIBOT_COOKIES:
+                removed_cookies += 1
+                continue
+            kept_cookies.append(cookie)
+        cleaned["cookies"] = kept_cookies
+
+    raw_origins = data.get("origins")
+    cleared_ls = 0
+    if isinstance(raw_origins, list):
+        kept_origins = []
+        for origin in raw_origins:
+            if not isinstance(origin, dict):
+                continue
+            ls = origin.get("localStorage")
+            if isinstance(ls, list):
+                cleared_ls += len(ls)
+            new_origin = dict(origin)
+            new_origin["localStorage"] = []
+            kept_origins.append(new_origin)
+        cleaned["origins"] = kept_origins
+
+    log_msg(
+        f"Sanitized storage_state: removed {removed_cookies} anti-bot cookies, "
+        f"cleared {cleared_ls} localStorage entries."
+    )
+    return cleaned
+
+
+def _load_storage_state_arg() -> dict[str, Any] | None:
+    """Load and sanitize Playwright storage_state from TIKTOK_STATE_JSON env var or tiktok_state.json."""
     raw_env = os.environ.get("TIKTOK_STATE_JSON", "").strip()
     if raw_env:
         try:
             data = json.loads(raw_env)
             if isinstance(data, dict):
-                return data
+                return sanitize_storage_state(data)
         except Exception:
             pass
     if STATE_PATH.is_file():
-        return str(STATE_PATH)
+        try:
+            data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return sanitize_storage_state(data)
+        except Exception:
+            pass
     return None
 
 
@@ -713,7 +768,29 @@ def run_autofill_test(target_url: str) -> bool:
                     ctx_kwargs["user_agent"] = native_ua.replace("HeadlessChrome", "Chrome")
 
                 ctx = browser.new_context(**ctx_kwargs)
-                _apply_stealth_context(ctx)
+
+                def _attach_comment_list_logger(pg: Any) -> None:
+                    def _on_resp(r: Any) -> None:
+                        try:
+                            r_url = str(getattr(r, "url", "") or "")
+                            if "/api/comment/list/" in r_url:
+                                hdrs = dict(getattr(r, "headers", None) or {})
+                                clen = hdrs.get("content-length", "?")
+                                log_msg(
+                                    f"Comment list response: status={getattr(r, 'status', '?')}, content-length={clen}"
+                                )
+                        except Exception:
+                            pass
+
+                    try:
+                        pg.on("response", _on_resp)
+                    except Exception:
+                        pass
+
+                try:
+                    ctx.on("page", _attach_comment_list_logger)
+                except Exception:
+                    pass
                 log_msg(
                     f"Launched {launched_channel} (headless=False, native_ua_cleaned={'HeadlessChrome' in native_ua}) for Linux."
                 )
@@ -756,7 +833,22 @@ def run_autofill_test(target_url: str) -> bool:
                 except Exception:
                     continue
             if not comment_list_loaded:
-                log_msg("Comment list items not visible within 3s; pausing 2.5s before typing.")
+                log_msg("Comment list items not visible within 3s; scrolling / clicking comment icon to trigger /api/comment/list/.")
+                try:
+                    page.mouse.wheel(0, 300)
+                except Exception:
+                    pass
+                for icon_sel in (
+                    '[data-e2e="comment-icon"]',
+                    '[data-e2e="browse-comment-icon"]',
+                ):
+                    try:
+                        icon_loc = page.locator(icon_sel).first
+                        if icon_loc.count() > 0 and icon_loc.is_visible():
+                            icon_loc.click(timeout=1500)
+                            break
+                    except Exception:
+                        continue
                 time.sleep(2.5)
 
             comment_input = find_visible_comment_input(page)
