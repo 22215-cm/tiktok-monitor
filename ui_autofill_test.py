@@ -200,7 +200,14 @@ def _parse_playwright_proxy(proxy_url: str | None = None) -> dict[str, str] | No
     parsed = urllib.parse.urlsplit(raw)
     if not parsed.hostname:
         return None
-    scheme = "socks5" if (parsed.scheme or "").lower() == "socks5h" else (parsed.scheme or "http")
+    raw_scheme = (parsed.scheme or "http").lower()
+    has_auth = parsed.username is not None or parsed.password is not None
+    if raw_scheme in ("socks5", "socks5h"):
+        # Chromium/Playwright does not support username/password auth over socks5://;
+        # hybrid proxies share HTTP/HTTPS auth on the same port.
+        scheme = "http" if has_auth else "socks5"
+    else:
+        scheme = raw_scheme
     server = f"{scheme}://{parsed.hostname}"
     if parsed.port:
         server += f":{parsed.port}"
@@ -495,17 +502,17 @@ def _open_via_profile_spa(
         log_msg(f"Opening profile for SPA navigation: {profile_url}")
         time.sleep(0.2)
         try:
-            resp = page.goto(profile_url, wait_until="domcontentloaded", timeout=30000)
+            resp = page.goto(profile_url, wait_until="domcontentloaded", timeout=45000)
         except Exception:
             time.sleep(0.3)
-            resp = page.goto(profile_url, wait_until="domcontentloaded", timeout=30000)
+            resp = page.goto(profile_url, wait_until="domcontentloaded", timeout=45000)
         status = getattr(resp, "status", None) if resp is not None else None
         log_msg(f"Profile HTTP status: {status} ({profile_url})")
         if isinstance(status, int) and status >= 400:
             return False
 
     post_links = page.locator('[data-e2e="user-post-item"] a')
-    post_links.first.wait_for(state="visible", timeout=15000)
+    post_links.first.wait_for(state="visible", timeout=35000)
 
     clicked = False
     if video_id:
@@ -517,8 +524,8 @@ def _open_via_profile_spa(
             clicked = True
         elif already_on_profile:
             # If the new video isn't in the stale profile DOM yet, reload once
-            page.reload(wait_until="domcontentloaded", timeout=15000)
-            post_links.first.wait_for(state="visible", timeout=10000)
+            page.reload(wait_until="domcontentloaded", timeout=40000)
+            post_links.first.wait_for(state="visible", timeout=35000)
             cnt = exact_link.count()
             if isinstance(cnt, int) and cnt > 0:
                 _robust_click(exact_link, "карточка видео после перезагрузки профиля")
@@ -531,7 +538,7 @@ def _open_via_profile_spa(
 
     if video_id:
         try:
-            page.wait_for_url(f"**/{video_id}*", timeout=10000)
+            page.wait_for_url(f"**/{video_id}*", timeout=35000)
         except Exception:
             pass
     return True
@@ -543,9 +550,9 @@ def _goto_with_retries(page: Page, target_url: str, max_attempts: int = 3) -> No
     for attempt in range(1, max_attempts + 1):
         try:
             if attempt == 1 or "tiktok.com" not in (page.url or ""):
-                resp = page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+                resp = page.goto(target_url, wait_until="domcontentloaded", timeout=45000)
             else:
-                resp = page.reload(wait_until="domcontentloaded", timeout=30000)
+                resp = page.reload(wait_until="domcontentloaded", timeout=45000)
 
             status = getattr(resp, "status", None) if resp is not None else None
             if isinstance(status, int) and status == 502:
@@ -638,7 +645,7 @@ def find_visible_comment_input(page: Page) -> Locator | None:
     return None
 
 
-def wait_for_comment_input(page: Page, timeout_sec: int = 30) -> bool:
+def wait_for_comment_input(page: Page, timeout_sec: int = 45) -> bool:
     """Wait for any fallback comment input selector with 50ms polling."""
     step_sec = 0.05
     max_steps = max(1, int(timeout_sec / step_sec))
@@ -685,6 +692,10 @@ def run_autofill_test(target_url: str) -> bool:
             test_text = text_provider.choose_comment(config)
         except Exception:
             test_text = load_test_text(config)
+        if test_text.strip() in ("Первый! 🔥", "Первый!"):
+            replacement = random.choice(DEFAULT_FALLBACK_COMMENTS)
+            log_msg(f"Replaced legacy spammed comment {test_text!r} with {replacement!r}")
+            test_text = replacement
         log_msg(f"Selected comment text: {test_text!r}")
 
         launch_edge_if_needed(config)
@@ -725,10 +736,10 @@ def run_autofill_test(target_url: str) -> bool:
                 log_msg("ERROR: TikTok captcha was not solved within timeout")
                 return False
 
-            if not wait_for_comment_input(page, timeout_sec=30):
+            if not wait_for_comment_input(page, timeout_sec=45):
                 _save_error_screenshot(page)
                 log_msg(
-                    "ERROR: Comment input did not become visible within 30s"
+                    "ERROR: Comment input did not become visible within 45s"
                 )
                 return False
 
@@ -762,7 +773,7 @@ def run_autofill_test(target_url: str) -> bool:
             time.sleep(random.uniform(0.8, 1.8))
 
             post_button = page.locator('[data-e2e="comment-post"]').first
-            post_button.wait_for(state="visible", timeout=5000)
+            post_button.wait_for(state="visible", timeout=35000)
 
             # Убедиться, что кнопка отправки активна (нет disabled / aria-disabled="true")
             try:
@@ -832,10 +843,10 @@ def run_autofill_test(target_url: str) -> bool:
                 with page.expect_response(
                     lambda r: "/api/comment/publish/" in r.url
                     and r.request.method.upper() == "POST",
-                    timeout=20000,
+                    timeout=35000,
                 ) as resp_info:
                     try:
-                        post_button.click(timeout=5000)
+                        post_button.click(timeout=15000)
                         log_msg("Clicked [data-e2e='comment-post'] (обычный клик)")
                     except Exception as click_exc:
                         _save_error_screenshot(page)

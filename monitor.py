@@ -793,16 +793,13 @@ def run_test_latest(logger: logging.Logger) -> int:
         target_user = targets[0]["username"]
         t_sec_uid = targets[0].get("sec_uid", "")
         cookiefile = str(config.get("cookiefile", "")).strip()
-        effective_proxy = _get_effective_proxy(pm)
-        if os.name != "nt" and not effective_proxy:
-            effective_proxy = os.environ.get("RESIDENTIAL_PROXY", "").strip()
 
         videos = poller.fetch_recent_videos(
             target_user,
             limit=5,
             sec_uid=t_sec_uid,
             cookiefile=cookiefile,
-            proxy=effective_proxy,
+            proxy="",
         )
         poller_source = str(getattr(poller, "last_source", "") or "")
         poller_error = str(getattr(poller, "last_error", "") or "")
@@ -1058,7 +1055,7 @@ def run_monitor() -> int:
                         limit=5,
                         sec_uid=t_sec_uid,
                         cookiefile=cookiefile,
-                        proxy=effective_proxy,
+                        proxy="",
                     )
                     pm.record_success()
                     if videos:

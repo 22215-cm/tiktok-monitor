@@ -1117,6 +1117,14 @@ class TestUiAutofill(unittest.TestCase):
             {"server": "http://1.2.3.4:8080", "username": "u1", "password": "p1"},
         )
         self.assertEqual(
+            ui_autofill_test._parse_playwright_proxy("socks5://u1:p1@1.2.3.4:8080"),
+            {"server": "http://1.2.3.4:8080", "username": "u1", "password": "p1"},
+        )
+        self.assertEqual(
+            ui_autofill_test._parse_playwright_proxy("socks5h://u1:p1@1.2.3.4:8080"),
+            {"server": "http://1.2.3.4:8080", "username": "u1", "password": "p1"},
+        )
+        self.assertEqual(
             ui_autofill_test._parse_playwright_proxy("1.2.3.4:3128"),
             {"server": "http://1.2.3.4:3128"},
         )

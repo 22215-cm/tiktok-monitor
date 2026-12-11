@@ -437,6 +437,14 @@ class TestFastPoller(unittest.TestCase):
             fast_poller._parse_playwright_proxy("http://user:pass@5.6.7.8:9000"),
             {"server": "http://5.6.7.8:9000", "username": "user", "password": "pass"},
         )
+        self.assertEqual(
+            fast_poller._parse_playwright_proxy("socks5://user:pass@5.6.7.8:9000"),
+            {"server": "http://5.6.7.8:9000", "username": "user", "password": "pass"},
+        )
+        self.assertEqual(
+            fast_poller._parse_playwright_proxy("socks5h://user:pass@5.6.7.8:9000"),
+            {"server": "http://5.6.7.8:9000", "username": "user", "password": "pass"},
+        )
         pg = mock.MagicMock()
         handlers: list = []
         pg.route.side_effect = lambda pattern, fn: handlers.append(fn)

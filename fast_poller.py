@@ -42,7 +42,14 @@ def _parse_playwright_proxy(proxy_url: str | None = None) -> dict[str, str] | No
     parsed = urllib.parse.urlsplit(raw)
     if not parsed.hostname:
         return None
-    scheme = "socks5" if (parsed.scheme or "").lower() == "socks5h" else (parsed.scheme or "http")
+    raw_scheme = (parsed.scheme or "http").lower()
+    has_auth = parsed.username is not None or parsed.password is not None
+    if raw_scheme in ("socks5", "socks5h"):
+        # Chromium/Playwright does not support username/password auth over socks5://;
+        # hybrid proxies share HTTP/HTTPS auth on the same port.
+        scheme = "http" if has_auth else "socks5"
+    else:
+        scheme = raw_scheme
     server = f"{scheme}://{parsed.hostname}"
     if parsed.port:
         server += f":{parsed.port}"
@@ -345,11 +352,13 @@ class FastPoller:
         poll_interval: float = 2.0,
         timeout_sec: float = 10.0,
         fallback_fetcher: Callable[..., list[dict[str, str]]] | None = None,
+        use_proxy: bool = False,
     ) -> None:
         self.cdp_url = cdp_url.rstrip("/")
         self.poll_interval = float(poll_interval)
         self.timeout_sec = float(timeout_sec)
         self.fallback_fetcher = fallback_fetcher or fetch_via_ytdlp
+        self.use_proxy = bool(use_proxy)
         self.last_source: str = "cdp"
         self.last_error: str | None = None
 
@@ -410,9 +419,10 @@ class FastPoller:
                     "headless": False,
                     "args": ["--disable-blink-features=AutomationControlled"],
                 }
-                proxy_cfg = _parse_playwright_proxy()
-                if proxy_cfg is not None:
-                    launch_kwargs["proxy"] = proxy_cfg
+                if self.use_proxy:
+                    proxy_cfg = _parse_playwright_proxy()
+                    if proxy_cfg is not None:
+                        launch_kwargs["proxy"] = proxy_cfg
                 self._browser = self._pw.chromium.launch(**launch_kwargs)
                 storage_state = _load_linux_storage_state()
                 if storage_state is not None:
