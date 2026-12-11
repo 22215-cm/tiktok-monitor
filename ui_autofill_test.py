@@ -181,7 +181,6 @@ def ensure_proxy_forwarder(config: dict) -> bool:
 
 
 STEALTH_INIT_SCRIPT = """
-Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
 window.chrome = window.chrome || { runtime: {} };
 Object.defineProperty(navigator, 'languages', { get: () => ['ru-RU', 'ru', 'en-US', 'en'] });
 Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
@@ -220,13 +219,7 @@ def _parse_playwright_proxy(proxy_url: str | None = None) -> dict[str, str] | No
 
 
 def _apply_stealth_context(context: Any) -> None:
-    """Apply anti-detection init script (and playwright-stealth if installed) to context."""
-    try:
-        import playwright_stealth  # type: ignore[import-not-found]
-        if hasattr(playwright_stealth, "stealth_sync"):
-            playwright_stealth.stealth_sync(context)
-    except Exception:
-        pass
+    """Apply minimal init script without overriding navigator.webdriver."""
     try:
         context.add_init_script(STEALTH_INIT_SCRIPT)
     except Exception:
@@ -352,28 +345,8 @@ def _should_block_request(request: Any) -> bool:
 
 
 def setup_route_blocking(page: Page) -> None:
-    """Register Playwright route blocking for heavy media/images/fonts while allowing DOM/XHR/scripts."""
-    try:
-        if page in _ROUTED_PAGES:
-            return
-    except TypeError:
-        pass
-
-    def _handle_route(route: Any, request: Any | None = None) -> None:
-        req = request if request is not None else getattr(route, "request", None)
-        try:
-            if req is not None and _should_block_request(req):
-                route.abort()
-            else:
-                route.continue_()
-        except Exception:
-            pass
-
-    page.route("**/*", _handle_route)
-    try:
-        _ROUTED_PAGES.add(page)
-    except TypeError:
-        pass
+    """No-op: global page.route interception is disabled to avoid TikTok Fetch/WAF tampering."""
+    return None
 
 
 def enforce_tab_limit(browser: Browser, keep_page: Page, max_tabs: int = 2) -> int:
@@ -711,14 +684,39 @@ def run_autofill_test(target_url: str) -> bool:
                 proxy_cfg = _parse_playwright_proxy()
                 if proxy_cfg is not None:
                     launch_kwargs["proxy"] = proxy_cfg
-                browser = p.chromium.launch(**launch_kwargs)
+                    log_msg(f"Browser launch proxy server: {proxy_cfg['server']} (auth={'yes' if 'username' in proxy_cfg else 'no'})")
+                else:
+                    log_msg("Browser launch proxy server: none (direct)")
+
+                launched_channel = "chromium"
+                try:
+                    browser = p.chromium.launch(channel="chrome", **launch_kwargs)
+                    launched_channel = "chrome"
+                except Exception as chrome_exc:
+                    log_msg(f"Google Chrome channel unavailable ({chrome_exc}); falling back to bundled Chromium.")
+                    browser = p.chromium.launch(**launch_kwargs)
+
+                native_ua = ""
+                try:
+                    tmp_ctx = browser.new_context()
+                    tmp_page = tmp_ctx.new_page()
+                    native_ua = str(tmp_page.evaluate("() => navigator.userAgent") or "")
+                    tmp_ctx.close()
+                except Exception:
+                    native_ua = ""
+
+                ctx_kwargs: dict[str, Any] = {}
                 storage_state = _load_storage_state_arg()
                 if storage_state is not None:
-                    ctx = browser.new_context(storage_state=storage_state)
-                else:
-                    ctx = browser.new_context()
+                    ctx_kwargs["storage_state"] = storage_state
+                if native_ua and "HeadlessChrome" in native_ua:
+                    ctx_kwargs["user_agent"] = native_ua.replace("HeadlessChrome", "Chrome")
+
+                ctx = browser.new_context(**ctx_kwargs)
                 _apply_stealth_context(ctx)
-                log_msg("Launched Chromium (headless=False + stealth) for Linux/GitHub Actions.")
+                log_msg(
+                    f"Launched {launched_channel} (headless=False, native_ua_cleaned={'HeadlessChrome' in native_ua}) for Linux."
+                )
             else:
                 browser = p.chromium.connect_over_cdp(cdp_url)
 
@@ -742,6 +740,24 @@ def run_autofill_test(target_url: str) -> bool:
                     "ERROR: Comment input did not become visible within 45s"
                 )
                 return False
+
+            # Дождаться загрузки списка комментариев (/api/comment/list/), чтобы msToken успел инициализироваться
+            comment_list_loaded = False
+            for list_sel in (
+                '[data-e2e="comment-level-1"]',
+                '[data-e2e="comment-item"]',
+            ):
+                try:
+                    loc = page.locator(list_sel).first
+                    loc.wait_for(state="visible", timeout=3000)
+                    comment_list_loaded = True
+                    log_msg(f"Comment list item visible ({list_sel}); msToken ready.")
+                    break
+                except Exception:
+                    continue
+            if not comment_list_loaded:
+                log_msg("Comment list items not visible within 3s; pausing 2.5s before typing.")
+                time.sleep(2.5)
 
             comment_input = find_visible_comment_input(page)
             if comment_input is None:
@@ -874,15 +890,33 @@ def run_autofill_test(target_url: str) -> bool:
 
             resp = resp_info.value
             status = getattr(resp, "status", None)
+            resp_headers = {}
+            try:
+                resp_headers = dict(getattr(resp, "headers", None) or {})
+            except Exception:
+                resp_headers = {}
+            content_len = resp_headers.get("content-length", "?")
+            content_type = resp_headers.get("content-type", "?")
+            try:
+                raw_body_text = resp.text()
+            except Exception:
+                raw_body_text = ""
+            log_msg(
+                f"Publish response meta: status={status}, content-length={content_len}, "
+                f"content-type={content_type}, body_prefix={raw_body_text[:300]!r}"
+            )
             if status != 200:
                 _save_error_screenshot(page)
                 log_msg(f"ERROR: Comment publish failed with HTTP status {status}")
                 return False
 
             try:
-                payload = resp.json()
+                payload = json.loads(raw_body_text) if raw_body_text else resp.json()
             except Exception:
-                payload = None
+                try:
+                    payload = resp.json()
+                except Exception:
+                    payload = None
             comment_obj = payload.get("comment") if isinstance(payload, dict) else None
             comment_cid = (
                 str(comment_obj.get("cid") or "").strip()

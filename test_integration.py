@@ -930,37 +930,17 @@ class TestUiAutofill(unittest.TestCase):
             )
 
         self.assertIs(page, new_page)
-        # 1. Verify open_or_get_page attaches route blocking before direct video goto and enforces max_tabs=2
+        # 1. Verify open_or_get_page does NOT attach global page.route("**/*") and enforces max_tabs=2
         self.assertEqual(
             events,
-            ["route:**/*", "goto:https://www.tiktok.com/@u/video/123"],
+            ["goto:https://www.tiktok.com/@u/video/123"],
         )
+        new_page.route.assert_not_called()
         # Tab limit enforced (3 pages -> 1 old page closed)
         old_page_1.close.assert_called_once()
         new_page.close.assert_not_called()
-
-        # Verify route handler aborts media/image/font/.mp4 and continues document/xhr/script
-        handler = route_handlers[0]
-        for rtype, url, should_abort in (
-            ("media", "https://v16.tiktokcdn.com/video.mp4", True),
-            ("image", "https://p16.tiktokcdn.com/thumb.jpg", True),
-            ("font", "https://sf16.tiktokcdn.com/font.woff2", True),
-            ("other", "https://v16.tiktokcdn.com/stream.m3u8?token=1", True),
-            ("document", "https://www.tiktok.com/@u/video/123", False),
-            ("xhr", "https://www.tiktok.com/api/comment/publish/", False),
-            ("script", "https://sf16.tiktokcdn.com/app.js", False),
-        ):
-            r = mock.MagicMock()
-            req = mock.MagicMock()
-            req.resource_type = rtype
-            req.url = url
-            handler(r, req)
-            if should_abort:
-                r.abort.assert_called_once()
-                r.continue_.assert_not_called()
-            else:
-                r.continue_.assert_called_once()
-                r.abort.assert_not_called()
+        # Verify STEALTH_INIT_SCRIPT does not override navigator.webdriver
+        self.assertNotIn("webdriver", ui_autofill_test.STEALTH_INIT_SCRIPT)
 
         # 2. Verify all 3 fallback selectors work
         for active_sel in ui_autofill_test.COMMENT_INPUT_SELECTORS:
