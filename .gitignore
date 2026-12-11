@@ -26,3 +26,8 @@ archive/
 # OS / IDE
 .DS_Store
 Thumbs.db
+
+# Android build outputs
+android_app/.gradle/
+android_app/build/
+android_app/app/build/

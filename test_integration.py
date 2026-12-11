@@ -1815,6 +1815,62 @@ class TestTestLatestTelegramReporting(unittest.TestCase):
         ui_autofill_test._apply_stealth_context(ctx)
         ctx.add_init_script.assert_not_called()
 
+    def test_load_config_env_overrides_target_and_variants_preserving_tg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_path = tmp_dir / "config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "username": "old_user",
+                        "sec_uid": "OLD_SEC",
+                        "targets": [{"username": "old_user", "sec_uid": "OLD_SEC"}],
+                        "comment_text": "old text",
+                        "comment_variants": ["old text"],
+                        "telegram_bot_token": "tg_secret_tok",
+                        "telegram_chat_id": "123456",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(monitor, "CONFIG_PATH", cfg_path),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "BOT_TARGET_USERNAME": "@new_target_user",
+                        "BOT_COMMENT_VARIANTS": '["красотка ❤️", "вау ✨"]',
+                    },
+                    clear=False,
+                ),
+            ):
+                loaded = monitor.load_config()
+
+            self.assertEqual(loaded["username"], "new_target_user")
+            self.assertEqual(loaded["targets"], [{"username": "new_target_user", "sec_uid": ""}])
+            self.assertEqual(loaded["comment_variants"], ["красотка ❤️", "вау ✨"])
+            self.assertEqual(loaded["comment_text"], "красотка ❤️")
+            self.assertEqual(loaded["telegram_bot_token"], "tg_secret_tok")
+            self.assertEqual(loaded["telegram_chat_id"], "123456")
+
+            # Also test ||-separated format
+            with (
+                mock.patch.object(monitor, "CONFIG_PATH", cfg_path),
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "BOT_TARGET_USERNAME": "another_user",
+                        "BOT_COMMENT_VARIANTS": "фраза 1 || фраза 2",
+                    },
+                    clear=False,
+                ),
+            ):
+                loaded_pipe = monitor.load_config()
+
+            self.assertEqual(loaded_pipe["username"], "another_user")
+            self.assertEqual(loaded_pipe["comment_variants"], ["фраза 1", "фраза 2"])
+            self.assertEqual(loaded_pipe["comment_text"], "фраза 1")
+
 
 if __name__ == "__main__":
     unittest.main()

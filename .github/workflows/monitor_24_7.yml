@@ -72,6 +72,8 @@ jobs:
           PYTHONUNBUFFERED: "1"
           RESIDENTIAL_PROXY: ${{ secrets.RESIDENTIAL_PROXY }}
           TEST_LATEST_ONCE: ${{ inputs.test_latest && '1' || '0' }}
+          BOT_TARGET_USERNAME: ${{ vars.BOT_TARGET_USERNAME }}
+          BOT_COMMENT_VARIANTS: ${{ vars.BOT_COMMENT_VARIANTS }}
         run: |
           timeout 19860s xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python monitor.py || [ $? -eq 124 ]
 

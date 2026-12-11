@@ -126,10 +126,42 @@ def resolve_targets(config: dict[str, Any]) -> list[dict[str, str]]:
     return []
 
 
+def apply_env_overrides(config: dict[str, Any]) -> dict[str, Any]:
+    """Apply optional GitHub Actions Variables overrides without touching Telegram secrets."""
+    raw_target = os.environ.get("BOT_TARGET_USERNAME", "").strip()
+    if raw_target:
+        clean_target = normalize_username(raw_target)
+        if clean_target and clean_target != "TARGET_USERNAME_HERE":
+            config["username"] = clean_target
+            config["sec_uid"] = ""
+            config["targets"] = [{"username": clean_target, "sec_uid": ""}]
+
+    raw_variants = os.environ.get("BOT_COMMENT_VARIANTS", "").strip()
+    if raw_variants:
+        variants: list[str] = []
+        if raw_variants.startswith("["):
+            try:
+                parsed = json.loads(raw_variants)
+                if isinstance(parsed, list):
+                    variants = [str(item).strip() for item in parsed if str(item).strip()]
+            except json.JSONDecodeError:
+                variants = []
+        if not variants:
+            variants = [part.strip() for part in raw_variants.split("||") if part.strip()]
+        if variants:
+            config["comment_variants"] = variants
+            config["comment_text"] = variants[0]
+
+    return config
+
+
 def load_config() -> dict[str, Any]:
-    """Load configuration from config.json."""
+    """Load configuration from config.json and apply optional environment overrides."""
     with CONFIG_PATH.open("r", encoding="utf-8") as fh:
-        return json.load(fh)
+        data = json.load(fh)
+    if isinstance(data, dict):
+        return apply_env_overrides(data)
+    return data
 
 
 @contextlib.contextmanager
