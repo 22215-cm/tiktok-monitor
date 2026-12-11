@@ -66,32 +66,11 @@ jobs:
           fi
           printf '%s' "$SECRET_CONFIG_JSON" > config.json
 
-      - name: Setup Cloudflare WARP local proxy (port 40000)
-        run: |
-          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
-          sudo apt-get update && sudo apt-get install -y cloudflare-warp
-          warp-cli --accept-tos registration new
-          warp-cli --accept-tos mode proxy
-          warp-cli --accept-tos proxy port 40000
-          warp-cli --accept-tos connect
-          for i in $(seq 1 15); do
-            TRACE=$(curl -fsS --max-time 5 -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace || true)
-            if echo "$TRACE" | grep -q "warp=on"; then
-              echo "$TRACE" | grep -E "^(ip|loc|warp)="
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "ERROR: Cloudflare WARP proxy on 127.0.0.1:40000 did not report warp=on"
-          warp-cli --accept-tos status || true
-          exit 1
-
       - name: Run monitor.py for 5h 30m
         env:
           MONITOR_MAX_RUNTIME_SECONDS: "19800"
           PYTHONUNBUFFERED: "1"
-          RESIDENTIAL_PROXY: ${{ secrets.RESIDENTIAL_PROXY || 'socks5://127.0.0.1:40000' }}
+          RESIDENTIAL_PROXY: ${{ secrets.RESIDENTIAL_PROXY }}
           TEST_LATEST_ONCE: ${{ inputs.test_latest && '1' || '0' }}
         run: |
           timeout 19860s xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python monitor.py || [ $? -eq 124 ]

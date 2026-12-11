@@ -104,13 +104,26 @@ def load_config(config_path: Path = CONFIG_PATH) -> dict:
         return json.load(f)
 
 
+DEFAULT_FALLBACK_COMMENTS = (
+    "красотка ❤️",
+    "вау ✨",
+    "супер ❤️",
+    "очень круто",
+)
+
+
 def load_test_text(config: dict) -> str:
     """Extract the test comment string from config (backward-compatible)."""
     text = str(config.get("comment_text", "")).strip()
     if text:
         return text
-    templates = text_provider.get_templates(config)
-    return templates[0]
+    try:
+        templates = text_provider.get_templates(config)
+        if templates:
+            return templates[0]
+    except ValueError:
+        pass
+    return random.choice(DEFAULT_FALLBACK_COMMENTS)
 
 
 def run_proxy_daemon() -> int:
@@ -560,7 +573,7 @@ def _goto_with_retries(page: Page, target_url: str, max_attempts: int = 3) -> No
 
 
 def open_or_get_page(browser: Browser, target_url: str) -> Page:
-    """Return existing video/profile tab or open via profile SPA navigation (with goto fallback)."""
+    """Return existing video tab or open video URL directly first (profile SPA as last fallback)."""
     page = find_target_page(browser, target_url)
     if page is not None:
         log_msg(f"Found already-open tab: {page.url}")
@@ -568,23 +581,35 @@ def open_or_get_page(browser: Browser, target_url: str) -> Page:
         enforce_tab_limit(browser, page, max_tabs=2)
         return page
 
-    username, _ = _extract_username_and_video_id(target_url)
-    if username:
-        profile_page = find_profile_page(browser, username)
-        if profile_page is not None:
-            setup_route_blocking(profile_page)
-            try:
-                if _open_via_profile_spa(profile_page, target_url, already_on_profile=True):
-                    enforce_tab_limit(browser, profile_page, max_tabs=2)
-                    return profile_page
-            except Exception as exc:
-                log_msg(f"Reuse of open profile tab failed ({exc}); falling back.")
+    username, video_id = _extract_username_and_video_id(target_url)
 
     context = browser.contexts[0] if browser.contexts else browser.new_context()
     blank_pages = [pg for pg in context.pages if pg.url in ("about:blank", "")]
     page = blank_pages[0] if blank_pages else context.new_page()
     setup_route_blocking(page)
     log_msg(f"Tab not open yet; opening {target_url}")
+
+    if video_id:
+        try:
+            _goto_with_retries(page, target_url, max_attempts=3)
+            enforce_tab_limit(browser, page, max_tabs=2)
+            return page
+        except Exception as direct_exc:
+            log_msg(f"Direct navigation failed for {target_url} ({direct_exc}); trying profile SPA fallback.")
+            if username:
+                profile_page = find_profile_page(browser, username)
+                if profile_page is not None:
+                    setup_route_blocking(profile_page)
+                    try:
+                        if _open_via_profile_spa(profile_page, target_url, already_on_profile=True):
+                            enforce_tab_limit(browser, profile_page, max_tabs=2)
+                            return profile_page
+                    except Exception as exc:
+                        log_msg(f"Reuse of open profile tab failed ({exc}).")
+                if _open_via_profile_spa(page, target_url, already_on_profile=False):
+                    enforce_tab_limit(browser, page, max_tabs=2)
+                    return page
+            raise
 
     opened_via_spa = False
     if username:
@@ -658,8 +683,6 @@ def run_autofill_test(target_url: str) -> bool:
         config = load_config()
         try:
             test_text = text_provider.choose_comment(config)
-        except ValueError:
-            raise
         except Exception:
             test_text = load_test_text(config)
         log_msg(f"Selected comment text: {test_text!r}")

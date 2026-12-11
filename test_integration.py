@@ -930,10 +930,10 @@ class TestUiAutofill(unittest.TestCase):
             )
 
         self.assertIs(page, new_page)
-        # 1. Verify open_or_get_page attaches route blocking before profile SPA navigation and enforces max_tabs=2
+        # 1. Verify open_or_get_page attaches route blocking before direct video goto and enforces max_tabs=2
         self.assertEqual(
             events,
-            ["route:**/*", "goto:https://www.tiktok.com/@u"],
+            ["route:**/*", "goto:https://www.tiktok.com/@u/video/123"],
         )
         # Tab limit enforced (3 pages -> 1 old page closed)
         old_page_1.close.assert_called_once()

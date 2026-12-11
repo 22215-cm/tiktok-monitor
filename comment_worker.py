@@ -29,7 +29,7 @@ def post_comment(video_url: str) -> bool:
         config = json.load(f)
 
     comments_list = config.get("comments_list") or [
-        config.get("comment_text", "Первый!"),
+        config.get("comment_text", "красотка ❤️"),
         "Легенда!",
         "Ура, новое видео!",
         "Топ как всегда!"

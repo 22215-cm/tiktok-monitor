@@ -7,9 +7,11 @@
   "poll_interval_seconds": 2,
   "fast_poll_interval_seconds": 2,
   "jitter_seconds": 5,
-  "comment_text": "Первый!",
+  "comment_text": "красотка ❤️",
   "comments_list": [
-    "Первый!"
+    "красотка ❤️",
+    "вау ✨",
+    "супер ❤️"
   ],
   "copy_to_clipboard": true,
   "open_in_browser": true,
